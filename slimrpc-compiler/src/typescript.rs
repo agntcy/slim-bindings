@@ -130,20 +130,38 @@ const CLIENT_STREAM_STREAM: &str = r#"  async *{{METHOD_NAME}}(requests: AsyncIt
       timeout,
       metadata,
     );
+    let sourceFailed = false;
     const sendTask = (async () => {
-      for await (const request of requests) {
-        await bidi.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      let inCall = false;
+      try {
+        for await (const request of requests) {
+          const payload = _toArrayBuffer(toBinary({{REQ_SCHEMA}}, request));
+          inCall = true;
+          await bidi.sendAsync(payload);
+          inCall = false;
+        }
+        inCall = true;
+        await bidi.closeSendAsync();
+      } catch (error) {
+        // Ends the call, so the receive loop below stops instead of waiting for
+        // a server that waits for requests. Does nothing once it ended.
+        sourceFailed = !inCall;
+        bidi.cancel();
+        throw error;
       }
-      await bidi.closeSendAsync();
     })();
-    // A failed send is reported by the await below; until then it must not
+    // A failed send is reported by the awaits below; until then it must not
     // count as an unhandled rejection.
     sendTask.catch(() => {});
     try {
       while (true) {
         const msg = await bidi.recvAsync();
         if (msg.tag === StreamMessage_Tags.End) break;
-        if (msg.tag === StreamMessage_Tags.Error) throw msg.inner[0];
+        if (msg.tag === StreamMessage_Tags.Error) {
+          // The request source failed and ended the call: throw its error.
+          if (sourceFailed) await sendTask;
+          throw msg.inner[0];
+        }
         yield fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner[0]));
       }
       await sendTask;
@@ -209,20 +227,38 @@ const GROUP_STREAM_UNARY: &str = r#"  async *{{METHOD_NAME}}(requests: AsyncIter
       timeout,
       metadata,
     );
+    let sourceFailed = false;
     const sendTask = (async () => {
-      for await (const request of requests) {
-        await handler.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      let inCall = false;
+      try {
+        for await (const request of requests) {
+          const payload = _toArrayBuffer(toBinary({{REQ_SCHEMA}}, request));
+          inCall = true;
+          await handler.sendAsync(payload);
+          inCall = false;
+        }
+        inCall = true;
+        await handler.closeSendAsync();
+      } catch (error) {
+        // Ends the call, so the receive loop below stops instead of waiting for
+        // a server that waits for requests. Does nothing once it ended.
+        sourceFailed = !inCall;
+        handler.cancel();
+        throw error;
       }
-      await handler.closeSendAsync();
     })();
-    // A failed send is reported by the await below; until then it must not
+    // A failed send is reported by the awaits below; until then it must not
     // count as an unhandled rejection.
     sendTask.catch(() => {});
     try {
       while (true) {
         const msg = await handler.recvAsync();
         if (msg.tag === MulticastStreamMessage_Tags.End) break;
-        if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
+        if (msg.tag === MulticastStreamMessage_Tags.Error) {
+          // The request source failed and ended the call: throw its error.
+          if (sourceFailed) await sendTask;
+          throw msg.inner.error;
+        }
         yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
       }
       await sendTask;
@@ -242,20 +278,38 @@ const GROUP_STREAM_STREAM: &str = r#"  async *{{METHOD_NAME}}(requests: AsyncIte
       timeout,
       metadata,
     );
+    let sourceFailed = false;
     const sendTask = (async () => {
-      for await (const request of requests) {
-        await handler.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      let inCall = false;
+      try {
+        for await (const request of requests) {
+          const payload = _toArrayBuffer(toBinary({{REQ_SCHEMA}}, request));
+          inCall = true;
+          await handler.sendAsync(payload);
+          inCall = false;
+        }
+        inCall = true;
+        await handler.closeSendAsync();
+      } catch (error) {
+        // Ends the call, so the receive loop below stops instead of waiting for
+        // a server that waits for requests. Does nothing once it ended.
+        sourceFailed = !inCall;
+        handler.cancel();
+        throw error;
       }
-      await handler.closeSendAsync();
     })();
-    // A failed send is reported by the await below; until then it must not
+    // A failed send is reported by the awaits below; until then it must not
     // count as an unhandled rejection.
     sendTask.catch(() => {});
     try {
       while (true) {
         const msg = await handler.recvAsync();
         if (msg.tag === MulticastStreamMessage_Tags.End) break;
-        if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
+        if (msg.tag === MulticastStreamMessage_Tags.Error) {
+          // The request source failed and ended the call: throw its error.
+          if (sourceFailed) await sendTask;
+          throw msg.inner.error;
+        }
         yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
       }
       await sendTask;
@@ -1167,9 +1221,15 @@ mod tests {
         assert_eq!(content.matches("reader.cancel();").count(), 3);
         assert!(content.contains("writer.cancel();"));
         assert!(content.contains("bidi.cancel();"));
-        assert_eq!(content.matches("handler.cancel();").count(), 2);
+        assert_eq!(content.matches("handler.cancel();").count(), 4); // finally + send task, twice
         // The send task is awaited only when the responses ended normally.
         assert!(!content.contains("} finally {\n      await sendTask;"));
         assert_eq!(content.matches("sendTask.catch(() => {});").count(), 3);
+        // A failed request source cancels the call, and its error is thrown.
+        assert_eq!(content.matches("sourceFailed = !inCall;").count(), 3);
+        assert_eq!(
+            content.matches("if (sourceFailed) await sendTask;").count(),
+            3
+        );
     }
 }

@@ -156,10 +156,25 @@ class TestStub:
             metadata,
         )
 
+        source_failed = False
+
         async def send_requests():
-            async for request in request_iterator:
-                await bidi_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
-            await bidi_stream.close_send_async()
+            nonlocal source_failed
+            in_call = False
+            try:
+                async for request in request_iterator:
+                    payload = pb2.ExampleRequest.SerializeToString(request)
+                    in_call = True
+                    await bidi_stream.send_async(payload)
+                    in_call = False
+                in_call = True
+                await bidi_stream.close_send_async()
+            except Exception:
+                # Ends the call, so the receive loop below stops instead of waiting
+                # for a server that waits for requests. Does nothing once it ended.
+                source_failed = not in_call
+                bidi_stream.cancel()
+                raise
 
         # Start sending in background
         import asyncio
@@ -171,6 +186,9 @@ class TestStub:
                 if stream_msg.is_end():
                     break
                 if stream_msg.is_error():
+                    if source_failed:
+                        # The request source failed and ended the call: raise its error.
+                        await send_task
                     raise stream_msg[0]
                 if stream_msg.is_data():
                     yield pb2.ExampleResponse.FromString(stream_msg[0])
