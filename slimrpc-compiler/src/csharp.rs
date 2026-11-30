@@ -543,12 +543,26 @@ fn generate_stream_unary_client(
         public async Task<{}> {}Async(IAsyncEnumerable<{}> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, CancellationToken cancellationToken = default)
         {{
             var writer = _channel.CallStreamUnary("{}", "{}", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
-            await foreach (var req in requestStream.WithCancellation(cancellationToken))
+            // Cancelling the token cancels the call.
+            using var registration = cancellationToken.Register(writer.Cancel);
+            try
             {{
-                await writer.SendAsync(req.ToByteString().ToByteArray());
+                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                {{
+                    await writer.SendAsync(req.ToByteString().ToByteArray());
+                }}
+                var respBytes = await writer.FinalizeAsync();
+                return {}.Parser.ParseFrom(respBytes);
             }}
-            var respBytes = await writer.FinalizeAsync();
-            return {}.Parser.ParseFrom(respBytes);
+            catch (uniffi.slim_rpc.RpcException) when (cancellationToken.IsCancellationRequested)
+            {{
+                throw new OperationCanceledException(cancellationToken);
+            }}
+            finally
+            {{
+                // Stops the call if it failed; does nothing once it ended.
+                writer.Cancel();
+            }}
         }}
 "#,
         output_type, method_name, input_type, full_service, method_name, output_type
@@ -582,10 +596,13 @@ fn generate_stream_stream_client(
                 {{
                     yield return msg;
                 }}
+                await sendTask;
             }}
             finally
             {{
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                bidi.Cancel();
             }}
         }}
 "#,
@@ -854,10 +871,13 @@ fn generate_stream_unary_group_client(
                 {{
                     yield return item;
                 }}
+                await sendTask;
             }}
             finally
             {{
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
             }}
         }}
 "#,
@@ -892,10 +912,13 @@ fn generate_stream_stream_group_client(
                 {{
                     yield return item;
                 }}
+                await sendTask;
             }}
             finally
             {{
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
             }}
         }}
 "#,
@@ -1167,5 +1190,36 @@ mod tests {
         assert!(content.contains("CallMulticastStreamStream"));
         // Verify multicast return types
         assert!(content.contains("MulticastItem<"));
+    }
+
+    #[test]
+    fn test_streaming_clients_cancel_abandoned_calls() {
+        let methods = vec![
+            create_test_method("UnaryUnary", ".pkg.Request", ".pkg.Response", false, false),
+            create_test_method("UnaryStream", ".pkg.Request", ".pkg.Response", false, true),
+            create_test_method("StreamUnary", ".pkg.Request", ".pkg.Response", true, false),
+            create_test_method("StreamStream", ".pkg.Request", ".pkg.Response", true, true),
+        ];
+        let service = create_test_service("Test", methods);
+        let request = CodeGeneratorRequest {
+            file_to_generate: vec!["example.proto".to_string()],
+            parameter: None,
+            proto_file: vec![create_test_file_descriptor(
+                "example.proto",
+                "pkg",
+                vec![service],
+            )],
+            compiler_version: None,
+        };
+        let response = generate(request).unwrap();
+        let content = response.file[0].content.as_ref().unwrap();
+
+        // The read helpers cancel the response side; the generated code cancels
+        // the calls it sends on: client streaming, bidi and both multicast ones.
+        assert!(content.contains("cancellationToken.Register(writer.Cancel)"));
+        assert!(content.contains("writer.Cancel();"));
+        assert!(content.contains("bidi.Cancel();"));
+        assert_eq!(content.matches("handler.Cancel();").count(), 2);
+        assert!(!content.contains("finally\n            {\n                await sendTask;"));
     }
 }

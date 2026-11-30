@@ -119,6 +119,10 @@ The generated client supports all four gRPC streaming patterns:
 
 All client methods accept optional `timeout`, `metadata`, and `cancellationToken` parameters.
 
+Cancelling the token of a streaming call, or leaving its `await foreach` loop early,
+cancels the call: the server stops its handler, and a cancelled token surfaces as an
+`OperationCanceledException`.
+
 ## Example
 
 A complete working example is available in `Slim.Examples.SlimRpc`. To run it:

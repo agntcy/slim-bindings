@@ -117,14 +117,18 @@ class TestStub:
             timeout,
             metadata,
         )
-        while True:
-            stream_msg = await response_stream.next_async()
-            if stream_msg.is_end():
-                break
-            if stream_msg.is_error():
-                raise stream_msg[0]
-            if stream_msg.is_data():
-                yield pb2.ExampleResponse.FromString(stream_msg[0])
+        try:
+            while True:
+                stream_msg = await response_stream.next_async()
+                if stream_msg.is_end():
+                    break
+                if stream_msg.is_error():
+                    raise stream_msg[0]
+                if stream_msg.is_data():
+                    yield pb2.ExampleResponse.FromString(stream_msg[0])
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            response_stream.cancel()
 
     async def ExampleStreamUnary(self, request_iterator, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None) -> pb2.ExampleResponse:
         """Call ExampleStreamUnary method."""
@@ -134,9 +138,13 @@ class TestStub:
             timeout,
             metadata,
         )
-        async for request in request_iterator:
-            await request_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
-        response_bytes = await request_stream.finalize_stream_async()
+        try:
+            async for request in request_iterator:
+                await request_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
+            response_bytes = await request_stream.finalize_stream_async()
+        finally:
+            # Stops the call if it failed or was cancelled; does nothing once it ended.
+            request_stream.cancel()
         return pb2.ExampleResponse.FromString(response_bytes)
 
     async def ExampleStreamStream(self, request_iterator, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None):
@@ -153,7 +161,11 @@ class TestStub:
                 await bidi_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
             await bidi_stream.close_send_async()
 
-        async def receive_responses():
+        # Start sending in background
+        import asyncio
+        send_task = asyncio.create_task(send_requests())
+
+        try:
             while True:
                 stream_msg = await bidi_stream.recv_async()
                 if stream_msg.is_end():
@@ -162,16 +174,12 @@ class TestStub:
                     raise stream_msg[0]
                 if stream_msg.is_data():
                     yield pb2.ExampleResponse.FromString(stream_msg[0])
-
-        # Start sending in background
-        import asyncio
-        send_task = asyncio.create_task(send_requests())
-
-        try:
-            async for response in receive_responses():
-                yield response
-        finally:
             await send_task
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            bidi_stream.cancel()
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 ```
 
 Key features of the client stub:
@@ -181,6 +189,10 @@ Key features of the client stub:
 - Unary methods serialize requests and deserialize responses
 - Streaming methods handle `StreamMessage` objects with proper error checking
 - Bidirectional streaming supports concurrent send/receive operations
+- A streaming call the caller leaves early is cancelled, and the server stops its
+  handler: closing the async generator (`aclose()`, or leaving an `async for` loop
+  once the generator is collected), cancelling the task that awaits it, or a failing
+  request iterator
 
 #### Server Servicer (TestServicer)
 

@@ -60,4 +60,15 @@ public final class MulticastClientBidiStream<ReqT, RespT> {
     public MulticastStreamMessage recv() {
         return inner.recvAsync().join();
     }
+
+    /**
+     * Cancel the call: the server stops its handlers.
+     *
+     * <p>Messages already received can still be read; after them, {@code recv} returns a
+     * {@code Cancelled} error, and {@code send} fails. Does nothing if the call has
+     * finished.
+     */
+    public void cancel() {
+        inner.cancel();
+    }
 }

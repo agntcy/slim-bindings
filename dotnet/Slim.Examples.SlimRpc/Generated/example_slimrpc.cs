@@ -53,12 +53,26 @@ namespace ExampleService;
         public async Task<ExampleService.ExampleResponse> ExampleStreamUnaryAsync(IAsyncEnumerable<ExampleService.ExampleRequest> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, CancellationToken cancellationToken = default)
         {
             var writer = _channel.CallStreamUnary("example_service.Test", "ExampleStreamUnary", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
-            await foreach (var req in requestStream.WithCancellation(cancellationToken))
+            // Cancelling the token cancels the call.
+            using var registration = cancellationToken.Register(writer.Cancel);
+            try
             {
-                await writer.SendAsync(req.ToByteString().ToByteArray());
+                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                {
+                    await writer.SendAsync(req.ToByteString().ToByteArray());
+                }
+                var respBytes = await writer.FinalizeAsync();
+                return ExampleService.ExampleResponse.Parser.ParseFrom(respBytes);
             }
-            var respBytes = await writer.FinalizeAsync();
-            return ExampleService.ExampleResponse.Parser.ParseFrom(respBytes);
+            catch (uniffi.slim_rpc.RpcException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            finally
+            {
+                // Stops the call if it failed; does nothing once it ended.
+                writer.Cancel();
+            }
         }
 
         public async IAsyncEnumerable<ExampleService.ExampleResponse> ExampleStreamStreamAsync(IAsyncEnumerable<ExampleService.ExampleRequest> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -78,10 +92,13 @@ namespace ExampleService;
                 {
                     yield return msg;
                 }
+                await sendTask;
             }
             finally
             {
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                bidi.Cancel();
             }
         }
     }
@@ -323,10 +340,13 @@ namespace ExampleService;
                 {
                     yield return item;
                 }
+                await sendTask;
             }
             finally
             {
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
             }
         }
 
@@ -347,10 +367,13 @@ namespace ExampleService;
                 {
                     yield return item;
                 }
+                await sendTask;
             }
             finally
             {
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
             }
         }
     }
