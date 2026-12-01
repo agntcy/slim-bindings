@@ -33,4 +33,14 @@ public final class MulticastResponseStream<RespT> {
     public MulticastStreamMessage next() {
         return inner.nextAsync().join();
     }
+
+    /**
+     * Cancel the call: the server stops its handlers.
+     *
+     * <p>Messages already received can still be read; after them, {@code next} returns a
+     * {@code Cancelled} error. Does nothing if the call has finished.
+     */
+    public void cancel() {
+        inner.cancel();
+    }
 }

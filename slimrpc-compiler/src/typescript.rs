@@ -86,11 +86,16 @@ const CLIENT_UNARY_STREAM: &str = r#"  async *{{METHOD_NAME}}(request: {{REQ_TYP
       timeout,
       metadata,
     );
-    while (true) {
-      const msg = await reader.nextAsync();
-      if (msg.tag === StreamMessage_Tags.End) break;
-      if (msg.tag === StreamMessage_Tags.Error) throw msg.inner[0];
-      yield fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner[0]));
+    try {
+      while (true) {
+        const msg = await reader.nextAsync();
+        if (msg.tag === StreamMessage_Tags.End) break;
+        if (msg.tag === StreamMessage_Tags.Error) throw msg.inner[0];
+        yield fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner[0]));
+      }
+    } finally {
+      // Stops the call if the caller left early; does nothing once it ended.
+      reader.cancel();
     }
   }
 
@@ -103,10 +108,16 @@ const CLIENT_STREAM_UNARY: &str = r#"  async {{METHOD_NAME}}(requests: AsyncIter
       timeout,
       metadata,
     );
-    for await (const request of requests) {
-      await writer.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+    let responseBytes: ArrayBuffer;
+    try {
+      for await (const request of requests) {
+        await writer.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      }
+      responseBytes = await writer.finalizeStreamAsync();
+    } finally {
+      // Stops the call if it failed; does nothing once it ended.
+      writer.cancel();
     }
-    const responseBytes = await writer.finalizeStreamAsync();
     return fromBinary({{RESP_SCHEMA}}, new Uint8Array(responseBytes));
   }
 
@@ -119,21 +130,45 @@ const CLIENT_STREAM_STREAM: &str = r#"  async *{{METHOD_NAME}}(requests: AsyncIt
       timeout,
       metadata,
     );
+    let sourceFailed = false;
     const sendTask = (async () => {
-      for await (const request of requests) {
-        await bidi.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      let inCall = false;
+      try {
+        for await (const request of requests) {
+          const payload = _toArrayBuffer(toBinary({{REQ_SCHEMA}}, request));
+          inCall = true;
+          await bidi.sendAsync(payload);
+          inCall = false;
+        }
+        inCall = true;
+        await bidi.closeSendAsync();
+      } catch (error) {
+        // Ends the call, so the receive loop below stops instead of waiting for
+        // a server that waits for requests. Does nothing once it ended.
+        sourceFailed = !inCall;
+        bidi.cancel();
+        throw error;
       }
-      await bidi.closeSendAsync();
     })();
+    // A failed send is reported by the awaits below; until then it must not
+    // count as an unhandled rejection.
+    sendTask.catch(() => {});
     try {
       while (true) {
         const msg = await bidi.recvAsync();
         if (msg.tag === StreamMessage_Tags.End) break;
-        if (msg.tag === StreamMessage_Tags.Error) throw msg.inner[0];
+        if (msg.tag === StreamMessage_Tags.Error) {
+          // The request source failed and ended the call: throw its error.
+          if (sourceFailed) await sendTask;
+          throw msg.inner[0];
+        }
         yield fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner[0]));
       }
-    } finally {
       await sendTask;
+    } finally {
+      // Stops the call if the caller left early or it failed; does nothing once
+      // it ended. Pending sends then fail, which ends sendTask.
+      bidi.cancel();
     }
   }
 
@@ -147,11 +182,16 @@ const GROUP_UNARY_UNARY: &str = r#"  async *{{METHOD_NAME}}(request: {{REQ_TYPE}
       timeout,
       metadata,
     );
-    while (true) {
-      const msg = await reader.nextAsync();
-      if (msg.tag === MulticastStreamMessage_Tags.End) break;
-      if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
-      yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
+    try {
+      while (true) {
+        const msg = await reader.nextAsync();
+        if (msg.tag === MulticastStreamMessage_Tags.End) break;
+        if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
+        yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
+      }
+    } finally {
+      // Stops the call if the caller left early; does nothing once it ended.
+      reader.cancel();
     }
   }
 
@@ -165,11 +205,16 @@ const GROUP_UNARY_STREAM: &str = r#"  async *{{METHOD_NAME}}(request: {{REQ_TYPE
       timeout,
       metadata,
     );
-    while (true) {
-      const msg = await reader.nextAsync();
-      if (msg.tag === MulticastStreamMessage_Tags.End) break;
-      if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
-      yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
+    try {
+      while (true) {
+        const msg = await reader.nextAsync();
+        if (msg.tag === MulticastStreamMessage_Tags.End) break;
+        if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
+        yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
+      }
+    } finally {
+      // Stops the call if the caller left early; does nothing once it ended.
+      reader.cancel();
     }
   }
 
@@ -182,21 +227,45 @@ const GROUP_STREAM_UNARY: &str = r#"  async *{{METHOD_NAME}}(requests: AsyncIter
       timeout,
       metadata,
     );
+    let sourceFailed = false;
     const sendTask = (async () => {
-      for await (const request of requests) {
-        await handler.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      let inCall = false;
+      try {
+        for await (const request of requests) {
+          const payload = _toArrayBuffer(toBinary({{REQ_SCHEMA}}, request));
+          inCall = true;
+          await handler.sendAsync(payload);
+          inCall = false;
+        }
+        inCall = true;
+        await handler.closeSendAsync();
+      } catch (error) {
+        // Ends the call, so the receive loop below stops instead of waiting for
+        // a server that waits for requests. Does nothing once it ended.
+        sourceFailed = !inCall;
+        handler.cancel();
+        throw error;
       }
-      await handler.closeSendAsync();
     })();
+    // A failed send is reported by the awaits below; until then it must not
+    // count as an unhandled rejection.
+    sendTask.catch(() => {});
     try {
       while (true) {
         const msg = await handler.recvAsync();
         if (msg.tag === MulticastStreamMessage_Tags.End) break;
-        if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
+        if (msg.tag === MulticastStreamMessage_Tags.Error) {
+          // The request source failed and ended the call: throw its error.
+          if (sourceFailed) await sendTask;
+          throw msg.inner.error;
+        }
         yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
       }
-    } finally {
       await sendTask;
+    } finally {
+      // Stops the call if the caller left early or it failed; does nothing once
+      // it ended. Pending sends then fail, which ends sendTask.
+      handler.cancel();
     }
   }
 
@@ -209,21 +278,45 @@ const GROUP_STREAM_STREAM: &str = r#"  async *{{METHOD_NAME}}(requests: AsyncIte
       timeout,
       metadata,
     );
+    let sourceFailed = false;
     const sendTask = (async () => {
-      for await (const request of requests) {
-        await handler.sendAsync(_toArrayBuffer(toBinary({{REQ_SCHEMA}}, request)));
+      let inCall = false;
+      try {
+        for await (const request of requests) {
+          const payload = _toArrayBuffer(toBinary({{REQ_SCHEMA}}, request));
+          inCall = true;
+          await handler.sendAsync(payload);
+          inCall = false;
+        }
+        inCall = true;
+        await handler.closeSendAsync();
+      } catch (error) {
+        // Ends the call, so the receive loop below stops instead of waiting for
+        // a server that waits for requests. Does nothing once it ended.
+        sourceFailed = !inCall;
+        handler.cancel();
+        throw error;
       }
-      await handler.closeSendAsync();
     })();
+    // A failed send is reported by the awaits below; until then it must not
+    // count as an unhandled rejection.
+    sendTask.catch(() => {});
     try {
       while (true) {
         const msg = await handler.recvAsync();
         if (msg.tag === MulticastStreamMessage_Tags.End) break;
-        if (msg.tag === MulticastStreamMessage_Tags.Error) throw msg.inner.error;
+        if (msg.tag === MulticastStreamMessage_Tags.Error) {
+          // The request source failed and ended the call: throw its error.
+          if (sourceFailed) await sendTask;
+          throw msg.inner.error;
+        }
         yield { context: msg.inner.item.context, response: fromBinary({{RESP_SCHEMA}}, new Uint8Array(msg.inner.item.message)) };
       }
-    } finally {
       await sendTask;
+    } finally {
+      // Stops the call if the caller left early or it failed; does nothing once
+      // it ended. Pending sends then fail, which ends sendTask.
+      handler.cancel();
     }
   }
 
@@ -1098,6 +1191,45 @@ mod tests {
         assert_eq!(
             relative_pb_module("a/b/c.proto", "a/x/d.proto"),
             "../x/d_pb.js"
+        );
+    }
+
+    #[test]
+    fn test_streaming_clients_cancel_abandoned_calls() {
+        let methods = vec![
+            create_test_method("UnaryUnary", ".pkg.Request", ".pkg.Response", false, false),
+            create_test_method("UnaryStream", ".pkg.Request", ".pkg.Response", false, true),
+            create_test_method("StreamUnary", ".pkg.Request", ".pkg.Response", true, false),
+            create_test_method("StreamStream", ".pkg.Request", ".pkg.Response", true, true),
+        ];
+        let service = create_test_service("Test", methods);
+        let request = CodeGeneratorRequest {
+            file_to_generate: vec!["example.proto".to_string()],
+            parameter: None,
+            proto_file: vec![create_test_file_descriptor(
+                "example.proto",
+                "pkg",
+                vec![service],
+            )],
+            compiler_version: None,
+        };
+        let response = generate(request).unwrap();
+        let content = response.file[0].content.as_ref().unwrap();
+
+        // Every streaming client call, point-to-point and multicast, cancels the
+        // call when the caller leaves it early.
+        assert_eq!(content.matches("reader.cancel();").count(), 3);
+        assert!(content.contains("writer.cancel();"));
+        assert!(content.contains("bidi.cancel();"));
+        assert_eq!(content.matches("handler.cancel();").count(), 4); // finally + send task, twice
+        // The send task is awaited only when the responses ended normally.
+        assert!(!content.contains("} finally {\n      await sendTask;"));
+        assert_eq!(content.matches("sendTask.catch(() => {});").count(), 3);
+        // A failed request source cancels the call, and its error is thrown.
+        assert_eq!(content.matches("sourceFailed = !inCall;").count(), 3);
+        assert_eq!(
+            content.matches("if (sourceFailed) await sendTask;").count(),
+            3
         );
     }
 }

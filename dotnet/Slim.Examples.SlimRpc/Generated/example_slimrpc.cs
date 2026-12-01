@@ -53,24 +53,55 @@ namespace ExampleService;
         public async Task<ExampleService.ExampleResponse> ExampleStreamUnaryAsync(IAsyncEnumerable<ExampleService.ExampleRequest> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, CancellationToken cancellationToken = default)
         {
             var writer = _channel.CallStreamUnary("example_service.Test", "ExampleStreamUnary", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
-            await foreach (var req in requestStream.WithCancellation(cancellationToken))
+            // Cancelling the token cancels the call.
+            using var registration = cancellationToken.Register(writer.Cancel);
+            try
             {
-                await writer.SendAsync(req.ToByteString().ToByteArray());
+                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                {
+                    await writer.SendAsync(req.ToByteString().ToByteArray());
+                }
+                var respBytes = await writer.FinalizeAsync();
+                return ExampleService.ExampleResponse.Parser.ParseFrom(respBytes);
             }
-            var respBytes = await writer.FinalizeAsync();
-            return ExampleService.ExampleResponse.Parser.ParseFrom(respBytes);
+            catch (uniffi.slim_rpc.RpcException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            finally
+            {
+                // Stops the call if it failed; does nothing once it ended.
+                writer.Cancel();
+            }
         }
 
         public async IAsyncEnumerable<ExampleService.ExampleResponse> ExampleStreamStreamAsync(IAsyncEnumerable<ExampleService.ExampleRequest> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var bidi = _channel.CallStreamStream("example_service.Test", "ExampleStreamStream", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
+            var sourceFailed = false;
             var sendTask = Task.Run(async () =>
             {
-                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                var inCall = false;
+                try
                 {
-                    await bidi.SendAsync(req.ToByteString().ToByteArray());
+                    await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                    {
+                        var payload = req.ToByteString().ToByteArray();
+                        inCall = true;
+                        await bidi.SendAsync(payload);
+                        inCall = false;
+                    }
+                    inCall = true;
+                    await bidi.CloseSendAsync();
                 }
-                await bidi.CloseSendAsync();
+                catch (Exception)
+                {
+                    // Ends the call, so the receive loop below stops instead of waiting
+                    // for a server that waits for requests. Does nothing once it ended.
+                    Volatile.Write(ref sourceFailed, !inCall);
+                    bidi.Cancel();
+                    throw;
+                }
             });
             try
             {
@@ -78,10 +109,18 @@ namespace ExampleService;
                 {
                     yield return msg;
                 }
+                await sendTask;
             }
             finally
             {
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                bidi.Cancel();
+                if (Volatile.Read(ref sourceFailed))
+                {
+                    // The request source failed and ended the call: throw its error.
+                    await sendTask;
+                }
             }
         }
     }
@@ -309,13 +348,30 @@ namespace ExampleService;
         public async IAsyncEnumerable<MulticastItem<ExampleService.ExampleResponse>> ExampleStreamUnaryAsync(IAsyncEnumerable<ExampleService.ExampleRequest> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var handler = _channel.CallMulticastStreamUnary("example_service.Test", "ExampleStreamUnary", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
+            var sourceFailed = false;
             var sendTask = Task.Run(async () =>
             {
-                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                var inCall = false;
+                try
                 {
-                    await handler.SendAsync(req.ToByteString().ToByteArray());
+                    await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                    {
+                        var payload = req.ToByteString().ToByteArray();
+                        inCall = true;
+                        await handler.SendAsync(payload);
+                        inCall = false;
+                    }
+                    inCall = true;
+                    await handler.CloseSendAsync();
                 }
-                await handler.CloseSendAsync();
+                catch (Exception)
+                {
+                    // Ends the call, so the receive loop below stops instead of waiting
+                    // for a server that waits for requests. Does nothing once it ended.
+                    Volatile.Write(ref sourceFailed, !inCall);
+                    handler.Cancel();
+                    throw;
+                }
             });
             try
             {
@@ -323,23 +379,48 @@ namespace ExampleService;
                 {
                     yield return item;
                 }
+                await sendTask;
             }
             finally
             {
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
+                if (Volatile.Read(ref sourceFailed))
+                {
+                    // The request source failed and ended the call: throw its error.
+                    await sendTask;
+                }
             }
         }
 
         public async IAsyncEnumerable<MulticastItem<ExampleService.ExampleResponse>> ExampleStreamStreamAsync(IAsyncEnumerable<ExampleService.ExampleRequest> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             var handler = _channel.CallMulticastStreamStream("example_service.Test", "ExampleStreamStream", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
+            var sourceFailed = false;
             var sendTask = Task.Run(async () =>
             {
-                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                var inCall = false;
+                try
                 {
-                    await handler.SendAsync(req.ToByteString().ToByteArray());
+                    await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                    {
+                        var payload = req.ToByteString().ToByteArray();
+                        inCall = true;
+                        await handler.SendAsync(payload);
+                        inCall = false;
+                    }
+                    inCall = true;
+                    await handler.CloseSendAsync();
                 }
-                await handler.CloseSendAsync();
+                catch (Exception)
+                {
+                    // Ends the call, so the receive loop below stops instead of waiting
+                    // for a server that waits for requests. Does nothing once it ended.
+                    Volatile.Write(ref sourceFailed, !inCall);
+                    handler.Cancel();
+                    throw;
+                }
             });
             try
             {
@@ -347,10 +428,18 @@ namespace ExampleService;
                 {
                     yield return item;
                 }
+                await sendTask;
             }
             finally
             {
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
+                if (Volatile.Read(ref sourceFailed))
+                {
+                    // The request source failed and ended the call: throw its error.
+                    await sendTask;
+                }
             }
         }
     }

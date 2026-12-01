@@ -122,7 +122,7 @@ func (c *{{SERVICE_NAME}}ClientImpl) {{METHOD_NAME}}(ctx context.Context, req *{
 		return nil, err
 	}
 
-	return slim_rpc.NewClientResponseStream[*{{OUTPUT_TYPE}}](stream), nil
+	return slim_rpc.NewClientResponseStreamWithContext[*{{OUTPUT_TYPE}}](ctx, stream), nil
 }
 "#;
 
@@ -145,7 +145,7 @@ func (c *{{SERVICE_NAME}}ClientImpl) {{METHOD_NAME}}(ctx context.Context) (slim_
 	}
 
 	stream := c.channel.CallStreamUnary("{{PACKAGE_NAME}}.{{SERVICE_NAME}}", "{{METHOD_NAME}}", timeout, metadata)
-	return slim_rpc.NewClientRequestStream[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](stream), nil
+	return slim_rpc.NewClientRequestStreamWithContext[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](ctx, stream), nil
 }
 "#;
 
@@ -168,7 +168,7 @@ func (c *{{SERVICE_NAME}}ClientImpl) {{METHOD_NAME}}(ctx context.Context) (slim_
 	}
 
 	stream := c.channel.CallStreamStream("{{PACKAGE_NAME}}.{{SERVICE_NAME}}", "{{METHOD_NAME}}", timeout, metadata)
-	return slim_rpc.NewClientBidiStream[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](stream), nil
+	return slim_rpc.NewClientBidiStreamWithContext[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](ctx, stream), nil
 }
 "#;
 
@@ -456,7 +456,7 @@ func (c *{{SERVICE_NAME}}GroupClientImpl) {{METHOD_NAME}}(ctx context.Context, r
 	if err != nil {
 		return nil, err
 	}
-	return slim_rpc.NewMulticastResponseStream[*{{OUTPUT_TYPE}}](reader), nil
+	return slim_rpc.NewMulticastResponseStreamWithContext[*{{OUTPUT_TYPE}}](ctx, reader), nil
 }
 "#;
 
@@ -485,7 +485,7 @@ func (c *{{SERVICE_NAME}}GroupClientImpl) {{METHOD_NAME}}(ctx context.Context, r
 	if err != nil {
 		return nil, err
 	}
-	return slim_rpc.NewMulticastResponseStream[*{{OUTPUT_TYPE}}](reader), nil
+	return slim_rpc.NewMulticastResponseStreamWithContext[*{{OUTPUT_TYPE}}](ctx, reader), nil
 }
 "#;
 
@@ -506,7 +506,7 @@ func (c *{{SERVICE_NAME}}GroupClientImpl) {{METHOD_NAME}}(ctx context.Context) (
 	}
 
 	handler := c.channel.CallMulticastStreamUnary("{{PACKAGE_NAME}}.{{SERVICE_NAME}}", "{{METHOD_NAME}}", timeout, metadata)
-	return slim_rpc.NewMulticastClientBidiStream[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](handler), nil
+	return slim_rpc.NewMulticastClientBidiStreamWithContext[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](ctx, handler), nil
 }
 "#;
 
@@ -527,7 +527,7 @@ func (c *{{SERVICE_NAME}}GroupClientImpl) {{METHOD_NAME}}(ctx context.Context) (
 	}
 
 	handler := c.channel.CallMulticastStreamStream("{{PACKAGE_NAME}}.{{SERVICE_NAME}}", "{{METHOD_NAME}}", timeout, metadata)
-	return slim_rpc.NewMulticastClientBidiStream[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](handler), nil
+	return slim_rpc.NewMulticastClientBidiStreamWithContext[*{{INPUT_TYPE}}, *{{OUTPUT_TYPE}}](ctx, handler), nil
 }
 "#;
 
@@ -1552,5 +1552,63 @@ mod tests {
         assert!(content.contains("CallMulticastUnaryStreamAsync"));
         assert!(content.contains("CallMulticastStreamUnary"));
         assert!(content.contains("CallMulticastStreamStream"));
+    }
+
+    #[test]
+    fn test_streaming_clients_cancel_on_context_done() {
+        let method = |name: &str, client: bool, server: bool| MethodDescriptorProto {
+            name: Some(name.to_string()),
+            input_type: Some(".example.Request".to_string()),
+            output_type: Some(".example.Response".to_string()),
+            client_streaming: Some(client),
+            server_streaming: Some(server),
+            ..Default::default()
+        };
+        let service = ServiceDescriptorProto {
+            name: Some("Test".to_string()),
+            method: vec![
+                method("UnaryUnary", false, false),
+                method("UnaryStream", false, true),
+                method("StreamUnary", true, false),
+                method("StreamStream", true, true),
+            ],
+            ..Default::default()
+        };
+        let request = CodeGeneratorRequest {
+            file_to_generate: vec!["example.proto".to_string()],
+            proto_file: vec![create_test_file_descriptor(
+                "example.proto",
+                "example",
+                vec![service],
+            )],
+            ..Default::default()
+        };
+        let response = generate(request).unwrap();
+        let content: String = response
+            .file
+            .iter()
+            .filter_map(|f| f.content.clone())
+            .collect();
+
+        // Every streaming client call, point-to-point and multicast, is tied to
+        // the caller's context, which cancels the call when it is done.
+        for constructor in [
+            "NewClientResponseStreamWithContext[",
+            "NewClientRequestStreamWithContext[",
+            "NewClientBidiStreamWithContext[",
+            "NewMulticastClientBidiStreamWithContext[",
+        ] {
+            assert!(content.contains(constructor), "{constructor}");
+        }
+        assert_eq!(
+            content
+                .matches("NewMulticastResponseStreamWithContext[")
+                .count(),
+            2
+        );
+        assert_eq!(content.matches("WithContext[").count(), 7);
+        assert!(!content.contains("](stream), nil"));
+        assert!(!content.contains("](reader), nil"));
+        assert!(!content.contains("](handler), nil"));
     }
 }

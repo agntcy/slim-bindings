@@ -66,14 +66,18 @@ const UNARY_STREAM_STUB_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME}}
             timeout,
             metadata,
         )
-        while True:
-            stream_msg = await response_stream.next_async()
-            if stream_msg.is_end():
-                break
-            if stream_msg.is_error():
-                raise stream_msg[0]
-            if stream_msg.is_data():
-                yield {{OUTPUT_TYPE_FULL_PATH}}.FromString(stream_msg[0])
+        try:
+            while True:
+                stream_msg = await response_stream.next_async()
+                if stream_msg.is_end():
+                    break
+                if stream_msg.is_error():
+                    raise stream_msg[0]
+                if stream_msg.is_data():
+                    yield {{OUTPUT_TYPE_FULL_PATH}}.FromString(stream_msg[0])
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            response_stream.cancel()
 
 "#;
 
@@ -85,9 +89,13 @@ const STREAM_UNARY_STUB_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME}}
             timeout,
             metadata,
         )
-        async for request in request_iterator:
-            await request_stream.send_async({{INPUT_TYPE_FULL_PATH}}.SerializeToString(request))
-        response_bytes = await request_stream.finalize_stream_async()
+        try:
+            async for request in request_iterator:
+                await request_stream.send_async({{INPUT_TYPE_FULL_PATH}}.SerializeToString(request))
+            response_bytes = await request_stream.finalize_stream_async()
+        finally:
+            # Stops the call if it failed or was cancelled; does nothing once it ended.
+            request_stream.cancel()
         return {{OUTPUT_TYPE_FULL_PATH}}.FromString(response_bytes)
 
 "#;
@@ -101,30 +109,48 @@ const STREAM_STREAM_STUB_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME}
             metadata,
         )
 
-        async def send_requests():
-            async for request in request_iterator:
-                await bidi_stream.send_async({{INPUT_TYPE_FULL_PATH}}.SerializeToString(request))
-            await bidi_stream.close_send_async()
+        source_failed = False
 
-        async def receive_responses():
-            while True:
-                stream_msg = await bidi_stream.recv_async()
-                if stream_msg.is_end():
-                    break
-                if stream_msg.is_error():
-                    raise stream_msg[0]
-                if stream_msg.is_data():
-                    yield {{OUTPUT_TYPE_FULL_PATH}}.FromString(stream_msg[0])
+        async def send_requests():
+            nonlocal source_failed
+            in_call = False
+            try:
+                async for request in request_iterator:
+                    payload = {{INPUT_TYPE_FULL_PATH}}.SerializeToString(request)
+                    in_call = True
+                    await bidi_stream.send_async(payload)
+                    in_call = False
+                in_call = True
+                await bidi_stream.close_send_async()
+            except Exception:
+                # Ends the call, so the receive loop below stops instead of waiting
+                # for a server that waits for requests. Does nothing once it ended.
+                source_failed = not in_call
+                bidi_stream.cancel()
+                raise
 
         # Start sending in background
         import asyncio
         send_task = asyncio.create_task(send_requests())
 
         try:
-            async for response in receive_responses():
-                yield response
-        finally:
+            while True:
+                stream_msg = await bidi_stream.recv_async()
+                if stream_msg.is_end():
+                    break
+                if stream_msg.is_error():
+                    if source_failed:
+                        # The request source failed and ended the call: raise its error.
+                        await send_task
+                    raise stream_msg[0]
+                if stream_msg.is_data():
+                    yield {{OUTPUT_TYPE_FULL_PATH}}.FromString(stream_msg[0])
             await send_task
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            bidi_stream.cancel()
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 
 "#;
 
@@ -157,14 +183,18 @@ const UNARY_UNARY_GROUP_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME}}
             timeout,
             metadata,
         )
-        while True:
-            msg = await reader.next_async()
-            if msg.is_end():
-                break
-            if msg.is_error():
-                raise msg.error
-            if msg.is_data():
-                yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
+        try:
+            while True:
+                msg = await reader.next_async()
+                if msg.is_end():
+                    break
+                if msg.is_error():
+                    raise msg.error
+                if msg.is_data():
+                    yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            reader.cancel()
 
 "#;
 
@@ -177,14 +207,18 @@ const UNARY_STREAM_GROUP_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME}
             timeout,
             metadata,
         )
-        while True:
-            msg = await reader.next_async()
-            if msg.is_end():
-                break
-            if msg.is_error():
-                raise msg.error
-            if msg.is_data():
-                yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
+        try:
+            while True:
+                msg = await reader.next_async()
+                if msg.is_end():
+                    break
+                if msg.is_error():
+                    raise msg.error
+                if msg.is_data():
+                    yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            reader.cancel()
 
 "#;
 
@@ -196,17 +230,21 @@ const STREAM_UNARY_GROUP_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME}
             timeout,
             metadata,
         )
-        async for request in request_iterator:
-            await handler.send_async({{INPUT_TYPE_FULL_PATH}}.SerializeToString(request))
-        await handler.close_send_async()
-        while True:
-            msg = await handler.recv_async()
-            if msg.is_end():
-                break
-            if msg.is_error():
-                raise msg.error
-            if msg.is_data():
-                yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
+        try:
+            async for request in request_iterator:
+                await handler.send_async({{INPUT_TYPE_FULL_PATH}}.SerializeToString(request))
+            await handler.close_send_async()
+            while True:
+                msg = await handler.recv_async()
+                if msg.is_end():
+                    break
+                if msg.is_error():
+                    raise msg.error
+                if msg.is_data():
+                    yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            handler.cancel()
 
 "#;
 
@@ -219,10 +257,25 @@ const STREAM_STREAM_GROUP_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME
             metadata,
         )
 
+        source_failed = False
+
         async def send_requests():
-            async for request in request_iterator:
-                await handler.send_async({{INPUT_TYPE_FULL_PATH}}.SerializeToString(request))
-            await handler.close_send_async()
+            nonlocal source_failed
+            in_call = False
+            try:
+                async for request in request_iterator:
+                    payload = {{INPUT_TYPE_FULL_PATH}}.SerializeToString(request)
+                    in_call = True
+                    await handler.send_async(payload)
+                    in_call = False
+                in_call = True
+                await handler.close_send_async()
+            except Exception:
+                # Ends the call, so the receive loop below stops instead of waiting
+                # for a server that waits for requests. Does nothing once it ended.
+                source_failed = not in_call
+                handler.cancel()
+                raise
 
         import asyncio
         send_task = asyncio.create_task(send_requests())
@@ -233,11 +286,18 @@ const STREAM_STREAM_GROUP_METHOD_TEMPLATE: &str = r#"    async def {{METHOD_NAME
                 if msg.is_end():
                     break
                 if msg.is_error():
+                    if source_failed:
+                        # The request source failed and ended the call: raise its error.
+                        await send_task
                     raise msg.error
                 if msg.is_data():
                     yield msg.item.context, {{OUTPUT_TYPE_FULL_PATH}}.FromString(msg.item.message)
-        finally:
             await send_task
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            handler.cancel()
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 
 "#;
 
@@ -1346,5 +1406,42 @@ mod tests {
             );
             assert!(content.contains("alpha_pb2.Thing"));
         }
+    }
+
+    #[test]
+    fn test_streaming_clients_cancel_abandoned_calls() {
+        let methods = vec![
+            create_test_method("UnaryUnary", ".pkg.Request", ".pkg.Response", false, false),
+            create_test_method("UnaryStream", ".pkg.Request", ".pkg.Response", false, true),
+            create_test_method("StreamUnary", ".pkg.Request", ".pkg.Response", true, false),
+            create_test_method("StreamStream", ".pkg.Request", ".pkg.Response", true, true),
+        ];
+        let service = create_test_service("Test", methods);
+        let request = CodeGeneratorRequest {
+            file_to_generate: vec!["example.proto".to_string()],
+            parameter: None,
+            proto_file: vec![create_test_file_descriptor(
+                "example.proto",
+                "pkg",
+                vec![service],
+            )],
+            compiler_version: None,
+        };
+        let response = generate(request).unwrap();
+        let content = response.file[0].content.as_ref().unwrap();
+
+        // Every streaming client call, point-to-point and multicast, cancels the
+        // call when the caller leaves it early.
+        assert!(content.contains("response_stream.cancel()"));
+        assert!(content.contains("request_stream.cancel()"));
+        assert!(content.contains("bidi_stream.cancel()"));
+        assert_eq!(content.matches("reader.cancel()").count(), 2);
+        assert_eq!(content.matches("handler.cancel()").count(), 3); // two finally + one send task
+        // A send task still running is cancelled rather than awaited.
+        assert_eq!(content.matches("send_task.cancel()").count(), 2);
+        assert!(!content.contains("finally:\n            await send_task"));
+        // A failed request source cancels the call, and its error is raised.
+        assert_eq!(content.matches("source_failed = not in_call").count(), 2);
+        assert_eq!(content.matches("if source_failed:").count(), 2);
     }
 }

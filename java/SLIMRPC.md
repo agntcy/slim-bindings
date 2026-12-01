@@ -146,6 +146,10 @@ The generated client returns these wrappers for streaming patterns:
   `send(req)`, `closeSend()` when done sending, and `recv()` which returns a
   `StreamMessage` (`Data`, `Error`, or `End`).
 
+Each wrapper, and the `ResponseStreamReader` that server-streaming calls return, has
+`cancel()`: it cancels the call, and the server stops its handler. Call it when you
+stop reading before the stream ends. It does nothing once the call has finished.
+
 ### Server Interface
 
 The server interface defines the service implementation. Each method returns a

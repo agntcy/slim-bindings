@@ -40,20 +40,32 @@ public static class SlimRpcStreams
     {
         ArgumentNullException.ThrowIfNull(reader);
         var parser = new MessageParser<T>(() => new T());
-        while (true)
+        // Cancelling the token, or leaving the loop early, cancels the call; this
+        // does nothing once the call has ended.
+        using var registration = cancellationToken.Register(reader.Cancel);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var msg = await reader.NextAsync();
-            switch (msg)
+            while (true)
             {
-                case uniffi.slim_rpc.StreamMessage.Data data:
-                    yield return parser.ParseFrom(data.V1);
-                    break;
-                case uniffi.slim_rpc.StreamMessage.Error err:
-                    throw err.V1;
-                case uniffi.slim_rpc.StreamMessage.End:
-                    yield break;
+                cancellationToken.ThrowIfCancellationRequested();
+                var msg = await reader.NextAsync();
+                switch (msg)
+                {
+                    case uniffi.slim_rpc.StreamMessage.Data data:
+                        yield return parser.ParseFrom(data.V1);
+                        break;
+                    case uniffi.slim_rpc.StreamMessage.Error err:
+                        // Cancelling the token cancels the call, which ends it with an error.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw err.V1;
+                    case uniffi.slim_rpc.StreamMessage.End:
+                        yield break;
+                }
             }
+        }
+        finally
+        {
+            reader.Cancel();
         }
     }
 
@@ -102,20 +114,32 @@ public static class SlimRpcStreams
     {
         ArgumentNullException.ThrowIfNull(bidi);
         var parser = new MessageParser<T>(() => new T());
-        while (true)
+        // Cancelling the token, or leaving the loop early, cancels the call; this
+        // does nothing once the call has ended.
+        using var registration = cancellationToken.Register(bidi.Cancel);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var msg = await bidi.RecvAsync();
-            switch (msg)
+            while (true)
             {
-                case uniffi.slim_rpc.StreamMessage.Data data:
-                    yield return parser.ParseFrom(data.V1);
-                    break;
-                case uniffi.slim_rpc.StreamMessage.Error err:
-                    throw err.V1;
-                case uniffi.slim_rpc.StreamMessage.End:
-                    yield break;
+                cancellationToken.ThrowIfCancellationRequested();
+                var msg = await bidi.RecvAsync();
+                switch (msg)
+                {
+                    case uniffi.slim_rpc.StreamMessage.Data data:
+                        yield return parser.ParseFrom(data.V1);
+                        break;
+                    case uniffi.slim_rpc.StreamMessage.Error err:
+                        // Cancelling the token cancels the call, which ends it with an error.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw err.V1;
+                    case uniffi.slim_rpc.StreamMessage.End:
+                        yield break;
+                }
             }
+        }
+        finally
+        {
+            bidi.Cancel();
         }
     }
 
@@ -134,22 +158,34 @@ public static class SlimRpcStreams
     {
         ArgumentNullException.ThrowIfNull(reader);
         var parser = new MessageParser<T>(() => new T());
-        while (true)
+        // Cancelling the token, or leaving the loop early, cancels the call; this
+        // does nothing once the call has ended.
+        using var registration = cancellationToken.Register(reader.Cancel);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var msg = await reader.NextAsync();
-            switch (msg)
+            while (true)
             {
-                case uniffi.slim_rpc.MulticastStreamMessage.Data data:
-                    var source = data.Item.Context.Source.ToString();
-                    var value = parser.ParseFrom(data.Item.Message);
-                    yield return new MulticastItem<T>(source, value);
-                    break;
-                case uniffi.slim_rpc.MulticastStreamMessage.Error err:
-                    throw err.ErrorValue;
-                case uniffi.slim_rpc.MulticastStreamMessage.End:
-                    yield break;
+                cancellationToken.ThrowIfCancellationRequested();
+                var msg = await reader.NextAsync();
+                switch (msg)
+                {
+                    case uniffi.slim_rpc.MulticastStreamMessage.Data data:
+                        var source = data.Item.Context.Source.ToString();
+                        var value = parser.ParseFrom(data.Item.Message);
+                        yield return new MulticastItem<T>(source, value);
+                        break;
+                    case uniffi.slim_rpc.MulticastStreamMessage.Error err:
+                        // Cancelling the token cancels the call, which ends it with an error.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw err.ErrorValue;
+                    case uniffi.slim_rpc.MulticastStreamMessage.End:
+                        yield break;
+                }
             }
+        }
+        finally
+        {
+            reader.Cancel();
         }
     }
 
@@ -168,22 +204,34 @@ public static class SlimRpcStreams
     {
         ArgumentNullException.ThrowIfNull(bidi);
         var parser = new MessageParser<T>(() => new T());
-        while (true)
+        // Cancelling the token, or leaving the loop early, cancels the call; this
+        // does nothing once the call has ended.
+        using var registration = cancellationToken.Register(bidi.Cancel);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var msg = await bidi.RecvAsync();
-            switch (msg)
+            while (true)
             {
-                case uniffi.slim_rpc.MulticastStreamMessage.Data data:
-                    var source = data.Item.Context.Source.ToString();
-                    var value = parser.ParseFrom(data.Item.Message);
-                    yield return new MulticastItem<T>(source, value);
-                    break;
-                case uniffi.slim_rpc.MulticastStreamMessage.Error err:
-                    throw err.ErrorValue;
-                case uniffi.slim_rpc.MulticastStreamMessage.End:
-                    yield break;
+                cancellationToken.ThrowIfCancellationRequested();
+                var msg = await bidi.RecvAsync();
+                switch (msg)
+                {
+                    case uniffi.slim_rpc.MulticastStreamMessage.Data data:
+                        var source = data.Item.Context.Source.ToString();
+                        var value = parser.ParseFrom(data.Item.Message);
+                        yield return new MulticastItem<T>(source, value);
+                        break;
+                    case uniffi.slim_rpc.MulticastStreamMessage.Error err:
+                        // Cancelling the token cancels the call, which ends it with an error.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw err.ErrorValue;
+                    case uniffi.slim_rpc.MulticastStreamMessage.End:
+                        yield break;
+                }
             }
+        }
+        finally
+        {
+            bidi.Cancel();
         }
     }
 }

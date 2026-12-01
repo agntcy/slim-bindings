@@ -543,12 +543,26 @@ fn generate_stream_unary_client(
         public async Task<{}> {}Async(IAsyncEnumerable<{}> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, CancellationToken cancellationToken = default)
         {{
             var writer = _channel.CallStreamUnary("{}", "{}", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
-            await foreach (var req in requestStream.WithCancellation(cancellationToken))
+            // Cancelling the token cancels the call.
+            using var registration = cancellationToken.Register(writer.Cancel);
+            try
             {{
-                await writer.SendAsync(req.ToByteString().ToByteArray());
+                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                {{
+                    await writer.SendAsync(req.ToByteString().ToByteArray());
+                }}
+                var respBytes = await writer.FinalizeAsync();
+                return {}.Parser.ParseFrom(respBytes);
             }}
-            var respBytes = await writer.FinalizeAsync();
-            return {}.Parser.ParseFrom(respBytes);
+            catch (uniffi.slim_rpc.RpcException) when (cancellationToken.IsCancellationRequested)
+            {{
+                throw new OperationCanceledException(cancellationToken);
+            }}
+            finally
+            {{
+                // Stops the call if it failed; does nothing once it ended.
+                writer.Cancel();
+            }}
         }}
 "#,
         output_type, method_name, input_type, full_service, method_name, output_type
@@ -568,13 +582,30 @@ fn generate_stream_stream_client(
         public async IAsyncEnumerable<{}> {}Async(IAsyncEnumerable<{}> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {{
             var bidi = _channel.CallStreamStream("{}", "{}", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
+            var sourceFailed = false;
             var sendTask = Task.Run(async () =>
             {{
-                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                var inCall = false;
+                try
                 {{
-                    await bidi.SendAsync(req.ToByteString().ToByteArray());
+                    await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                    {{
+                        var payload = req.ToByteString().ToByteArray();
+                        inCall = true;
+                        await bidi.SendAsync(payload);
+                        inCall = false;
+                    }}
+                    inCall = true;
+                    await bidi.CloseSendAsync();
                 }}
-                await bidi.CloseSendAsync();
+                catch (Exception)
+                {{
+                    // Ends the call, so the receive loop below stops instead of waiting
+                    // for a server that waits for requests. Does nothing once it ended.
+                    Volatile.Write(ref sourceFailed, !inCall);
+                    bidi.Cancel();
+                    throw;
+                }}
             }});
             try
             {{
@@ -582,10 +613,18 @@ fn generate_stream_stream_client(
                 {{
                     yield return msg;
                 }}
+                await sendTask;
             }}
             finally
             {{
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                bidi.Cancel();
+                if (Volatile.Read(ref sourceFailed))
+                {{
+                    // The request source failed and ended the call: throw its error.
+                    await sendTask;
+                }}
             }}
         }}
 "#,
@@ -840,13 +879,30 @@ fn generate_stream_unary_group_client(
         public async IAsyncEnumerable<MulticastItem<{}>> {}Async(IAsyncEnumerable<{}> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {{
             var handler = _channel.CallMulticastStreamUnary("{}", "{}", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
+            var sourceFailed = false;
             var sendTask = Task.Run(async () =>
             {{
-                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                var inCall = false;
+                try
                 {{
-                    await handler.SendAsync(req.ToByteString().ToByteArray());
+                    await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                    {{
+                        var payload = req.ToByteString().ToByteArray();
+                        inCall = true;
+                        await handler.SendAsync(payload);
+                        inCall = false;
+                    }}
+                    inCall = true;
+                    await handler.CloseSendAsync();
                 }}
-                await handler.CloseSendAsync();
+                catch (Exception)
+                {{
+                    // Ends the call, so the receive loop below stops instead of waiting
+                    // for a server that waits for requests. Does nothing once it ended.
+                    Volatile.Write(ref sourceFailed, !inCall);
+                    handler.Cancel();
+                    throw;
+                }}
             }});
             try
             {{
@@ -854,10 +910,18 @@ fn generate_stream_unary_group_client(
                 {{
                     yield return item;
                 }}
+                await sendTask;
             }}
             finally
             {{
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
+                if (Volatile.Read(ref sourceFailed))
+                {{
+                    // The request source failed and ended the call: throw its error.
+                    await sendTask;
+                }}
             }}
         }}
 "#,
@@ -878,13 +942,30 @@ fn generate_stream_stream_group_client(
         public async IAsyncEnumerable<MulticastItem<{}>> {}Async(IAsyncEnumerable<{}> requestStream, TimeSpan? timeout = null, IReadOnlyDictionary<string, string>? metadata = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {{
             var handler = _channel.CallMulticastStreamStream("{}", "{}", timeout, metadata != null ? new Dictionary<string, string>(metadata) : null);
+            var sourceFailed = false;
             var sendTask = Task.Run(async () =>
             {{
-                await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                var inCall = false;
+                try
                 {{
-                    await handler.SendAsync(req.ToByteString().ToByteArray());
+                    await foreach (var req in requestStream.WithCancellation(cancellationToken))
+                    {{
+                        var payload = req.ToByteString().ToByteArray();
+                        inCall = true;
+                        await handler.SendAsync(payload);
+                        inCall = false;
+                    }}
+                    inCall = true;
+                    await handler.CloseSendAsync();
                 }}
-                await handler.CloseSendAsync();
+                catch (Exception)
+                {{
+                    // Ends the call, so the receive loop below stops instead of waiting
+                    // for a server that waits for requests. Does nothing once it ended.
+                    Volatile.Write(ref sourceFailed, !inCall);
+                    handler.Cancel();
+                    throw;
+                }}
             }});
             try
             {{
@@ -892,10 +973,18 @@ fn generate_stream_stream_group_client(
                 {{
                     yield return item;
                 }}
+                await sendTask;
             }}
             finally
             {{
-                await sendTask;
+                // Stops the call if the caller left early or it failed; does nothing
+                // once it ended. Pending sends then fail, which ends sendTask.
+                handler.Cancel();
+                if (Volatile.Read(ref sourceFailed))
+                {{
+                    // The request source failed and ended the call: throw its error.
+                    await sendTask;
+                }}
             }}
         }}
 "#,
@@ -1167,5 +1256,49 @@ mod tests {
         assert!(content.contains("CallMulticastStreamStream"));
         // Verify multicast return types
         assert!(content.contains("MulticastItem<"));
+    }
+
+    #[test]
+    fn test_streaming_clients_cancel_abandoned_calls() {
+        let methods = vec![
+            create_test_method("UnaryUnary", ".pkg.Request", ".pkg.Response", false, false),
+            create_test_method("UnaryStream", ".pkg.Request", ".pkg.Response", false, true),
+            create_test_method("StreamUnary", ".pkg.Request", ".pkg.Response", true, false),
+            create_test_method("StreamStream", ".pkg.Request", ".pkg.Response", true, true),
+        ];
+        let service = create_test_service("Test", methods);
+        let request = CodeGeneratorRequest {
+            file_to_generate: vec!["example.proto".to_string()],
+            parameter: None,
+            proto_file: vec![create_test_file_descriptor(
+                "example.proto",
+                "pkg",
+                vec![service],
+            )],
+            compiler_version: None,
+        };
+        let response = generate(request).unwrap();
+        let content = response.file[0].content.as_ref().unwrap();
+
+        // The read helpers cancel the response side; the generated code cancels
+        // the calls it sends on: client streaming, bidi and both multicast ones.
+        assert!(content.contains("cancellationToken.Register(writer.Cancel)"));
+        assert!(content.contains("writer.Cancel();"));
+        assert!(content.contains("bidi.Cancel();"));
+        assert_eq!(content.matches("handler.Cancel();").count(), 4); // finally + send task, twice
+        assert!(!content.contains("finally\n            {\n                await sendTask;"));
+        // A failed request source cancels the call, and its error is thrown.
+        assert_eq!(
+            content
+                .matches("Volatile.Write(ref sourceFailed, !inCall);")
+                .count(),
+            3
+        );
+        assert_eq!(
+            content
+                .matches("if (Volatile.Read(ref sourceFailed))")
+                .count(),
+            3
+        );
     }
 }
