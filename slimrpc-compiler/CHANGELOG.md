@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0](https://github.com/agntcy/slim-bindings/compare/protoc-slimrpc-plugin-v3.0.1...protoc-slimrpc-plugin-v3.1.0) - 2026-12-01
+
+### Added
+
+- *(slimrpc)* cancel streaming calls the caller abandons ([#178](https://github.com/agntcy/slim-bindings/pull/178))
+
 ## [3.0.1](https://github.com/agntcy/slim-bindings/compare/protoc-slimrpc-plugin-v3.0.0...protoc-slimrpc-plugin-v3.0.1) - 2026-10-29
 
 ### Fixed
