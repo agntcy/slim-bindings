@@ -66,7 +66,7 @@ runs:
     # output) and hashFiles gave up after 120s in the post step of the dotnet job.
     - name: Restore tools cache
       if: inputs.cache-enabled == 'true' && github.ref != 'refs/heads/main'
-      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/bin
@@ -80,7 +80,7 @@ runs:
 
     - name: Restore and save tools cache
       if: inputs.cache-enabled == 'true' && github.ref == 'refs/heads/main'
-      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/bin
@@ -123,7 +123,7 @@ runs:
     # ubuntu-24.04 and ubuntu-latest (26.04) jobs would restore each other's binaries.
     - name: Install cached C/C++ toolchain
       if: runner.os == 'Linux'
-      uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+      uses: awalsh128/cache-apt-pkgs-action@54581a8d1a80cd2e5c3a14980b06d1d12531a9a0 # v2.0.1
       with:
         packages: >-
           clang-19
