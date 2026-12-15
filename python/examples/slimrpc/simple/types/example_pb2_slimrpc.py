@@ -42,14 +42,18 @@ class TestStub:
             timeout,
             metadata,
         )
-        while True:
-            stream_msg = await response_stream.next_async()
-            if stream_msg.is_end():
-                break
-            if stream_msg.is_error():
-                raise stream_msg[0]
-            if stream_msg.is_data():
-                yield pb2.ExampleResponse.FromString(stream_msg[0])
+        try:
+            while True:
+                stream_msg = await response_stream.next_async()
+                if stream_msg.is_end():
+                    break
+                if stream_msg.is_error():
+                    raise stream_msg[0]
+                if stream_msg.is_data():
+                    yield pb2.ExampleResponse.FromString(stream_msg[0])
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            response_stream.cancel()
 
     async def ExampleStreamUnary(self, request_iterator, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None) -> pb2.ExampleResponse:
         """Call ExampleStreamUnary method."""
@@ -59,9 +63,13 @@ class TestStub:
             timeout,
             metadata,
         )
-        async for request in request_iterator:
-            await request_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
-        response_bytes = await request_stream.finalize_stream_async()
+        try:
+            async for request in request_iterator:
+                await request_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
+            response_bytes = await request_stream.finalize_stream_async()
+        finally:
+            # Stops the call if it failed or was cancelled; does nothing once it ended.
+            request_stream.cancel()
         return pb2.ExampleResponse.FromString(response_bytes)
 
     async def ExampleStreamStream(self, request_iterator, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None):
@@ -73,30 +81,48 @@ class TestStub:
             metadata,
         )
 
-        async def send_requests():
-            async for request in request_iterator:
-                await bidi_stream.send_async(pb2.ExampleRequest.SerializeToString(request))
-            await bidi_stream.close_send_async()
+        source_failed = False
 
-        async def receive_responses():
-            while True:
-                stream_msg = await bidi_stream.recv_async()
-                if stream_msg.is_end():
-                    break
-                if stream_msg.is_error():
-                    raise stream_msg[0]
-                if stream_msg.is_data():
-                    yield pb2.ExampleResponse.FromString(stream_msg[0])
+        async def send_requests():
+            nonlocal source_failed
+            in_call = False
+            try:
+                async for request in request_iterator:
+                    payload = pb2.ExampleRequest.SerializeToString(request)
+                    in_call = True
+                    await bidi_stream.send_async(payload)
+                    in_call = False
+                in_call = True
+                await bidi_stream.close_send_async()
+            except Exception:
+                # Ends the call, so the receive loop below stops instead of waiting
+                # for a server that waits for requests. Does nothing once it ended.
+                source_failed = not in_call
+                bidi_stream.cancel()
+                raise
 
         # Start sending in background
         import asyncio
         send_task = asyncio.create_task(send_requests())
 
         try:
-            async for response in receive_responses():
-                yield response
-        finally:
+            while True:
+                stream_msg = await bidi_stream.recv_async()
+                if stream_msg.is_end():
+                    break
+                if stream_msg.is_error():
+                    if source_failed:
+                        # The request source failed and ended the call: raise its error.
+                        await send_task
+                    raise stream_msg[0]
+                if stream_msg.is_data():
+                    yield pb2.ExampleResponse.FromString(stream_msg[0])
             await send_task
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            bidi_stream.cancel()
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 
 
 
@@ -125,14 +151,18 @@ class TestGroupStub:
             timeout,
             metadata,
         )
-        while True:
-            msg = await reader.next_async()
-            if msg.is_end():
-                break
-            if msg.is_error():
-                raise msg.error
-            if msg.is_data():
-                yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
+        try:
+            while True:
+                msg = await reader.next_async()
+                if msg.is_end():
+                    break
+                if msg.is_error():
+                    raise msg.error
+                if msg.is_data():
+                    yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            reader.cancel()
 
     async def ExampleUnaryStream(self, request: pb2.ExampleRequest, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None):
         """Multicast ExampleUnaryStream: streaming responses per server."""
@@ -143,14 +173,18 @@ class TestGroupStub:
             timeout,
             metadata,
         )
-        while True:
-            msg = await reader.next_async()
-            if msg.is_end():
-                break
-            if msg.is_error():
-                raise msg.error
-            if msg.is_data():
-                yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
+        try:
+            while True:
+                msg = await reader.next_async()
+                if msg.is_end():
+                    break
+                if msg.is_error():
+                    raise msg.error
+                if msg.is_data():
+                    yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
+        finally:
+            # Stops the call if the caller left early; does nothing once it ended.
+            reader.cancel()
 
     async def ExampleStreamUnary(self, request_iterator, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None):
         """Multicast ExampleStreamUnary: one response per server after streaming requests."""
@@ -160,17 +194,21 @@ class TestGroupStub:
             timeout,
             metadata,
         )
-        async for request in request_iterator:
-            await handler.send_async(pb2.ExampleRequest.SerializeToString(request))
-        await handler.close_send_async()
-        while True:
-            msg = await handler.recv_async()
-            if msg.is_end():
-                break
-            if msg.is_error():
-                raise msg.error
-            if msg.is_data():
-                yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
+        try:
+            async for request in request_iterator:
+                await handler.send_async(pb2.ExampleRequest.SerializeToString(request))
+            await handler.close_send_async()
+            while True:
+                msg = await handler.recv_async()
+                if msg.is_end():
+                    break
+                if msg.is_error():
+                    raise msg.error
+                if msg.is_data():
+                    yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            handler.cancel()
 
     async def ExampleStreamStream(self, request_iterator, timeout: Optional[timedelta] = None, metadata: Optional[dict[str, str]] = None):
         """Multicast ExampleStreamStream: streaming requests and responses."""
@@ -181,10 +219,25 @@ class TestGroupStub:
             metadata,
         )
 
+        source_failed = False
+
         async def send_requests():
-            async for request in request_iterator:
-                await handler.send_async(pb2.ExampleRequest.SerializeToString(request))
-            await handler.close_send_async()
+            nonlocal source_failed
+            in_call = False
+            try:
+                async for request in request_iterator:
+                    payload = pb2.ExampleRequest.SerializeToString(request)
+                    in_call = True
+                    await handler.send_async(payload)
+                    in_call = False
+                in_call = True
+                await handler.close_send_async()
+            except Exception:
+                # Ends the call, so the receive loop below stops instead of waiting
+                # for a server that waits for requests. Does nothing once it ended.
+                source_failed = not in_call
+                handler.cancel()
+                raise
 
         import asyncio
         send_task = asyncio.create_task(send_requests())
@@ -195,11 +248,18 @@ class TestGroupStub:
                 if msg.is_end():
                     break
                 if msg.is_error():
+                    if source_failed:
+                        # The request source failed and ended the call: raise its error.
+                        await send_task
                     raise msg.error
                 if msg.is_data():
                     yield msg.item.context, pb2.ExampleResponse.FromString(msg.item.message)
-        finally:
             await send_task
+        finally:
+            # Stops the call if the caller left early or it failed; does nothing once it ended.
+            handler.cancel()
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 
 
 

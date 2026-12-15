@@ -112,6 +112,10 @@ const client = new TestClient(channel);
 const reply = await client.ExampleUnaryUnary(request, 5000);
 ```
 
+A streaming call the caller leaves early is cancelled, and the server stops its
+handler: leaving a `for await` loop over the returned generator (`break`, `return`
+or a thrown error), or a failing request iterable.
+
 ### Group (multicast) stub
 
 ```ts

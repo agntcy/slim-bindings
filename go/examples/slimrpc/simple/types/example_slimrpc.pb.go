@@ -95,7 +95,7 @@ func (c *TestClientImpl) ExampleUnaryStream(ctx context.Context, req *ExampleReq
 		return nil, err
 	}
 
-	return slim_rpc.NewClientResponseStream[*ExampleResponse](stream), nil
+	return slim_rpc.NewClientResponseStreamWithContext[*ExampleResponse](ctx, stream), nil
 }
 
 func (c *TestClientImpl) ExampleUnaryStreamTwo(ctx context.Context, req *ExampleRequest) (slim_rpc.ResponseStream[*ExampleResponse], error) {
@@ -124,7 +124,7 @@ func (c *TestClientImpl) ExampleUnaryStreamTwo(ctx context.Context, req *Example
 		return nil, err
 	}
 
-	return slim_rpc.NewClientResponseStream[*ExampleResponse](stream), nil
+	return slim_rpc.NewClientResponseStreamWithContext[*ExampleResponse](ctx, stream), nil
 }
 
 func (c *TestClientImpl) ExampleStreamUnary(ctx context.Context) (slim_rpc.ClientRequestStream[*ExampleRequest, *ExampleResponse], error) {
@@ -142,7 +142,7 @@ func (c *TestClientImpl) ExampleStreamUnary(ctx context.Context) (slim_rpc.Clien
 	}
 
 	stream := c.channel.CallStreamUnary("example_service.Test", "ExampleStreamUnary", timeout, metadata)
-	return slim_rpc.NewClientRequestStream[*ExampleRequest, *ExampleResponse](stream), nil
+	return slim_rpc.NewClientRequestStreamWithContext[*ExampleRequest, *ExampleResponse](ctx, stream), nil
 }
 
 func (c *TestClientImpl) ExampleStreamStream(ctx context.Context) (slim_rpc.ClientBidiStream[*ExampleRequest, *ExampleResponse], error) {
@@ -160,7 +160,7 @@ func (c *TestClientImpl) ExampleStreamStream(ctx context.Context) (slim_rpc.Clie
 	}
 
 	stream := c.channel.CallStreamStream("example_service.Test", "ExampleStreamStream", timeout, metadata)
-	return slim_rpc.NewClientBidiStream[*ExampleRequest, *ExampleResponse](stream), nil
+	return slim_rpc.NewClientBidiStreamWithContext[*ExampleRequest, *ExampleResponse](ctx, stream), nil
 }
 
 
@@ -463,7 +463,7 @@ func (c *TestGroupClientImpl) ExampleUnaryUnary(ctx context.Context, req *Exampl
 	if err != nil {
 		return nil, err
 	}
-	return slim_rpc.NewMulticastResponseStream[*ExampleResponse](reader), nil
+	return slim_rpc.NewMulticastResponseStreamWithContext[*ExampleResponse](ctx, reader), nil
 }
 
 func (c *TestGroupClientImpl) ExampleUnaryStream(ctx context.Context, req *ExampleRequest) (slim_rpc.MulticastResponseStream[*ExampleResponse], error) {
@@ -487,7 +487,7 @@ func (c *TestGroupClientImpl) ExampleUnaryStream(ctx context.Context, req *Examp
 	if err != nil {
 		return nil, err
 	}
-	return slim_rpc.NewMulticastResponseStream[*ExampleResponse](reader), nil
+	return slim_rpc.NewMulticastResponseStreamWithContext[*ExampleResponse](ctx, reader), nil
 }
 
 func (c *TestGroupClientImpl) ExampleUnaryStreamTwo(ctx context.Context, req *ExampleRequest) (slim_rpc.MulticastResponseStream[*ExampleResponse], error) {
@@ -511,7 +511,7 @@ func (c *TestGroupClientImpl) ExampleUnaryStreamTwo(ctx context.Context, req *Ex
 	if err != nil {
 		return nil, err
 	}
-	return slim_rpc.NewMulticastResponseStream[*ExampleResponse](reader), nil
+	return slim_rpc.NewMulticastResponseStreamWithContext[*ExampleResponse](ctx, reader), nil
 }
 
 func (c *TestGroupClientImpl) ExampleStreamUnary(ctx context.Context) (slim_rpc.MulticastClientBidiStream[*ExampleRequest, *ExampleResponse], error) {
@@ -527,7 +527,7 @@ func (c *TestGroupClientImpl) ExampleStreamUnary(ctx context.Context) (slim_rpc.
 	}
 
 	handler := c.channel.CallMulticastStreamUnary("example_service.Test", "ExampleStreamUnary", timeout, metadata)
-	return slim_rpc.NewMulticastClientBidiStream[*ExampleRequest, *ExampleResponse](handler), nil
+	return slim_rpc.NewMulticastClientBidiStreamWithContext[*ExampleRequest, *ExampleResponse](ctx, handler), nil
 }
 
 func (c *TestGroupClientImpl) ExampleStreamStream(ctx context.Context) (slim_rpc.MulticastClientBidiStream[*ExampleRequest, *ExampleResponse], error) {
@@ -543,7 +543,7 @@ func (c *TestGroupClientImpl) ExampleStreamStream(ctx context.Context) (slim_rpc
 	}
 
 	handler := c.channel.CallMulticastStreamStream("example_service.Test", "ExampleStreamStream", timeout, metadata)
-	return slim_rpc.NewMulticastClientBidiStream[*ExampleRequest, *ExampleResponse](handler), nil
+	return slim_rpc.NewMulticastClientBidiStreamWithContext[*ExampleRequest, *ExampleResponse](ctx, handler), nil
 }
 
 

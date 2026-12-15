@@ -7,7 +7,9 @@
 # Proves the *generated* stubs actually work at runtime — not just that they
 # type-check. It stands up an in-process SLIM broker (the node example server),
 # a slimrpc RPC server, and runs the point-to-point + multicast clients,
-# asserting every RPC shape round-trips through the generated code.
+# asserting every RPC shape round-trips through the generated code. It then
+# runs slimrpc_cancel_check.ts, which checks that calls the caller abandons end
+# instead of hanging.
 #
 # Usage: slimrpc_e2e.sh <example-dir>
 #   <example-dir> is the slimrpc example directory (contains server.ts, the
@@ -15,7 +17,11 @@
 set -euo pipefail
 
 EXAMPLE_DIR="${1:?usage: slimrpc_e2e.sh <example-dir>}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$EXAMPLE_DIR"
+# The cancellation check imports the example's modules by relative path, so it
+# runs from a copy inside the example directory.
+CANCEL_CHECK="$PWD/_slimrpc_cancel_check.ts"
 
 TSX="./node_modules/.bin/tsx"
 [ -x "$TSX" ] || { echo "❌ tsx not found at $TSX (run npm install in the example first)"; exit 1; }
@@ -26,10 +32,12 @@ SERVER_LOG=$(mktemp)
 S1_LOG=$(mktemp)
 S2_LOG=$(mktemp)
 CLIENT_LOG=$(mktemp)
+CANCEL_LOG=$(mktemp)
 GROUP_LOG=$(mktemp)
 PIDS=()
 
 cleanup() {
+  rm -f "$CANCEL_CHECK"
   if [ "${#PIDS[@]}" -gt 0 ]; then
     for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
   fi
@@ -80,6 +88,13 @@ assert_contains "$CLIENT_LOG" 'stream: "Response 4" (4)'                        
 assert_contains "$CLIENT_LOG" 'reply: "Saw: Request 0, Request 1, Request 2" (3)'  # stream-unary
 assert_contains "$CLIENT_LOG" 'stream: "Echo: Request 2" (200)'                     # stream-stream (bigint x100)
 echo "✅ point-to-point: all four RPC shapes round-tripped"
+
+echo "▶ running cancellation checks..."
+cp "$SCRIPT_DIR/slimrpc_cancel_check.ts" "$CANCEL_CHECK"
+"$TSX" "$CANCEL_CHECK" > "$CANCEL_LOG" 2>&1 || { echo "❌ cancellation checks failed:"; sed 's/\x1b\[[0-9;]*m//g' "$CANCEL_LOG"; exit 1; }
+sed 's/\x1b\[[0-9;]*m//g' "$CANCEL_LOG"
+assert_contains "$CANCEL_LOG" "SLIM_RPC_CANCEL_CHECK_DONE"
+echo "✅ cancellation: abandoned calls end, and failing request sources raise their error"
 
 echo "▶ starting group servers server1 + server2..."
 "$TSX" server.ts --instance server1 > "$S1_LOG" 2>&1 & PIDS+=($!)

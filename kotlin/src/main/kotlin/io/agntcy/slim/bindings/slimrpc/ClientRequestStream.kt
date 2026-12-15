@@ -3,6 +3,7 @@
 
 package io.agntcy.slim.bindings.slimrpc
 
+import kotlin.coroutines.cancellation.CancellationException
 
 class ClientRequestStream<ReqT, ResT>(
     private val inner: RequestStreamWriter,
@@ -10,10 +11,27 @@ class ClientRequestStream<ReqT, ResT>(
     private val parser: (ByteArray) -> ResT
 ) {
     suspend fun send(request: ReqT) {
-        inner.sendAsync(serializer(request))
+        cancelOnCancellation { inner.sendAsync(serializer(request)) }
     }
 
-    suspend fun finalizeStream(): ResT {
-        return parser(inner.finalizeStreamAsync())
+    suspend fun finalizeStream(): ResT = cancelOnCancellation { parser(inner.finalizeStreamAsync()) }
+
+    /**
+     * Cancel the call: the server stops its handler.
+     *
+     * After it, [send] and [finalizeStream] fail. Does nothing if the call has finished.
+     *
+     * Cancelling the coroutine suspended in one of these calls cancels the call too.
+     */
+    fun cancel() {
+        inner.cancel()
     }
+
+    private suspend inline fun <T> cancelOnCancellation(block: () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            inner.cancel()
+            throw e
+        }
 }

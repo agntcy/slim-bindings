@@ -24,4 +24,14 @@ public final class ClientRequestStream<ReqT, ResT> {
     public ResT finalizeStream() throws RpcException {
         return parser.apply(inner.finalizeStreamAsync().join());
     }
+
+    /**
+     * Cancel the call: the server stops its handler.
+     *
+     * <p>After it, {@code send} and {@code finalizeStream} fail. Does nothing if the call
+     * has finished.
+     */
+    public void cancel() {
+        inner.cancel();
+    }
 }

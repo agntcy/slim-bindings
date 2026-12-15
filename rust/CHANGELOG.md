@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.4.0...slim-bindings-v3.5.0) - 2026-12-01
+
+### Added
+
+- *(slimrpc)* cancel streaming calls the caller abandons ([#178](https://github.com/agntcy/slim-bindings/pull/178))
+
+### Fixed
+
+- *(node)* export SLIMRPC types from @agntcy/slim-bindings ([#172](https://github.com/agntcy/slim-bindings/pull/172))
+
+## [3.4.0](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.3.9...slim-bindings-v3.4.0) - 2026-11-27
+
+### Added
+
+- bump slim version to 3.5.2 and update tests ([#175](https://github.com/agntcy/slim-bindings/pull/175))
+
+### Fixed
+
+- *(ci)* skip release-plz semver check for the bindings crate ([#176](https://github.com/agntcy/slim-bindings/pull/176))
+
 ## [3.3.9](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.3.8...slim-bindings-v3.3.9) - 2026-10-22
 
 ### Other

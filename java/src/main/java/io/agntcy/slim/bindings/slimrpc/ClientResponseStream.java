@@ -35,4 +35,14 @@ public final class ClientResponseStream<RespT> {
         }
         throw new IllegalStateException("unknown stream message type");
     }
+
+    /**
+     * Cancel the call: the server stops its handler.
+     *
+     * <p>Messages already received can still be read; after them, {@code recv} throws a
+     * {@code Cancelled} error. Does nothing if the call has finished.
+     */
+    public void cancel() {
+        inner.cancel();
+    }
 }
