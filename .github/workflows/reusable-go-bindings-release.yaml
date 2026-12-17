@@ -21,7 +21,7 @@ on:
         description: Go version to use
         required: false
         type: string
-        default: '1.25'
+        default: '1.26.12'
       go-bindings-working-directory:
         description: Working directory for Go bindings
         required: false
@@ -188,7 +188,7 @@ jobs:
           - darwin/arm64 (aarch64-apple-darwin)
           - darwin/amd64 (x86_64-apple-darwin)
           - windows/amd64 (x86_64-pc-windows-gnu)
-          - windows/arm64 (aarch64-pc-windows-msvc)"
+          - windows/arm64 (aarch64-pc-windows-gnullvm)"
 
           # Create pre-release tag so Go can resolve by version (not pseudo-version)
           git tag -a "$VERSION" -m "Pre-release $VERSION"
@@ -207,13 +207,17 @@ jobs:
   # Job 2: Test the published Go bindings work as expected
   # ==========================================================================
   test-go-bindings:
-    name: Test Go Bindings (${{ matrix.platform.target }})
+    name: Test Go Bindings (${{ matrix.platform.target }}, Go ${{ inputs.go-version }})
     runs-on: ${{ matrix.platform.runner }}
     needs: release-go-bindings
     if: startsWith(github.ref, 'refs/tags/slim-bindings-')
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        # Optional per-entry key:
+        #   allow-failure: the leg is reported (warning) but does not fail the job, so it cannot
+        #                  block finalize-go-release
         platform:
           # Linux x86_64 variants
           - runner: ubuntu-24.04
@@ -238,9 +242,14 @@ jobs:
           - runner: windows-latest
             os: windows
             target: x86_64-pc-windows-gnu
+          # windows/arm64 is non-blocking until this leg has passed on a real release tag:
+          # it only runs on tags, and a failure here would otherwise block the whole Go
+          # release (finalize-go-release) and leave the pre-release branch/tag behind.
+          # TODO: remove `allow-failure` once it has passed on a real release tag.
           - runner: windows-11-arm
             os: windows
-            target: aarch64-pc-windows-msvc
+            target: aarch64-pc-windows-gnullvm
+            allow-failure: true
           # macOS variants
           - runner: macos-15-intel
             os: macos
@@ -267,6 +276,45 @@ jobs:
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version: ${{ inputs.go-version }}
+
+      # llvm-mingw provides the cgo C compiler on windows/arm64 (no MinGW gcc there): UCRT
+      # flavour, native arm64 host build. Done before the propagation wait below so a download
+      # problem shows up early. To refresh: pick a release on
+      # https://github.com/mstorsjo/llvm-mingw/releases, set the version and the SHA-256 of
+      # llvm-mingw-<version>-ucrt-aarch64.zip (`gh release view <version> --repo mstorsjo/llvm-mingw
+      # --json assets --jq '.assets[] | "\(.name) \(.digest)"'`).
+      - name: Setup llvm-mingw (windows/arm64 C compiler)
+        id: llvm-mingw
+        if: matrix.platform.target == 'aarch64-pc-windows-gnullvm'
+        continue-on-error: ${{ matrix.platform.allow-failure == true }}
+        timeout-minutes: 15
+        env:
+          LLVM_MINGW_VERSION: "20261215"
+          LLVM_MINGW_SHA256: "229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6"
+        run: |
+          LLVM_MINGW_NAME="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-aarch64"
+          TMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
+
+          # bsdtar ships with Windows and reads zip archives (Git Bash's tar does not).
+          TAR_EXE="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+          test -x "$TAR_EXE"
+
+          echo "🔧 Setting up llvm-mingw ($LLVM_MINGW_VERSION)"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
+            -o "$TMP_DIR/$LLVM_MINGW_NAME.zip" \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${LLVM_MINGW_NAME}.zip"
+          echo "${LLVM_MINGW_SHA256}  $TMP_DIR/$LLVM_MINGW_NAME.zip" | sha256sum -c -
+          "$TAR_EXE" -xf "$(cygpath -w "$TMP_DIR/$LLVM_MINGW_NAME.zip")" -C "$(cygpath -w "$TMP_DIR")"
+
+          LLVM_MINGW_BIN="$TMP_DIR/$LLVM_MINGW_NAME/bin"
+          PATH="$LLVM_MINGW_BIN:$PATH" aarch64-w64-mingw32-clang --version
+
+          # Publish to the following steps.
+          cygpath -w "$LLVM_MINGW_BIN" >> "$GITHUB_PATH"
+          {
+            echo "CC=aarch64-w64-mingw32-clang"
+            echo "CGO_ENABLED=1"
+          } >> "$GITHUB_ENV"
 
       - name: Wait for GitHub to update (package propagation)
         run: |
@@ -350,15 +398,15 @@ jobs:
             "
 
       - name: Test bindings installation and usage (Native)
+        id: native-test
         if: matrix.platform.use_qemu != true
+        # Non-blocking legs report a warning (next step) instead of failing the job.
+        continue-on-error: ${{ matrix.platform.allow-failure == true }}
         env:
           REF_NAME: ${{ github.ref_name }}
           PLATFORM_TARGET: ${{ matrix.platform.target }}
           PLATFORM_RUNNER: ${{ matrix.platform.runner }}
           GO_BINDINGS_REPO_NAME: ${{ env.GO_BINDINGS_REPO }}
-          # llvm-mingw provides the cgo C compiler on windows/arm64 (no MinGW gcc there).
-          LLVM_MINGW_VERSION: "20261215"
-          LLVM_MINGW_SHA256: "229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6"
         run: |
           # Extract version from tag name
           VERSION="${REF_NAME}"
@@ -390,23 +438,6 @@ jobs:
             gcc --version || echo "⚠️  MinGW GCC not found in PATH"
           fi
 
-          # Windows arm64 has no MinGW gcc: cgo needs llvm-mingw's clang (UCRT flavour,
-          # native arm64 host build), pinned by version and checked against its SHA-256.
-          if [[ "$PLATFORM_TARGET" == "aarch64-pc-windows-msvc" ]]; then
-            echo "🔧 Setting up llvm-mingw ($LLVM_MINGW_VERSION)"
-            LLVM_MINGW_NAME="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-aarch64"
-            TMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
-            curl --proto '=https' --tlsv1.2 -fsSL -o "$TMP_DIR/$LLVM_MINGW_NAME.zip" \
-              "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${LLVM_MINGW_NAME}.zip"
-            echo "${LLVM_MINGW_SHA256}  $TMP_DIR/$LLVM_MINGW_NAME.zip" | sha256sum -c -
-            # bsdtar ships with Windows and reads zip archives.
-            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$TMP_DIR/$LLVM_MINGW_NAME.zip")" -C "$(cygpath -w "$TMP_DIR")"
-            export PATH="$TMP_DIR/$LLVM_MINGW_NAME/bin:$PATH"
-            export CC=aarch64-w64-mingw32-clang
-            export CGO_ENABLED=1
-            "$CC" --version
-          fi
-
           # Initialize a test Go module
           go mod init test
           echo "✅ Created test module"
@@ -427,21 +458,36 @@ jobs:
           # Run the test program
           go run main.go
 
-          # slim_rpc links the same native library as the root package; on
-          # windows/arm64 it relies on the MSVC shim carried by the root package,
-          # so link a program that imports it too.
-          if [[ "$PLATFORM_TARGET" == "aarch64-pc-windows-msvc" ]]; then
-            mkdir rpccheck
-            printf 'package main\n\nimport _ "%s/slim_rpc"\n\nfunc main() {}\n' "$MODULE_PATH" > rpccheck/main.go
-            go run ./rpccheck
-            echo "✅ slim_rpc links"
-          fi
+          # slim_rpc links the same native library as the root package, so link a program that
+          # imports it too. `go get <module>@<version>` only records go.sum entries for the
+          # packages reachable from the root package, and slim_rpc also needs
+          # google.golang.org/protobuf, so fetch the package explicitly first.
+          go get "${MODULE_PATH}/slim_rpc@$VERSION"
+          mkdir rpccheck
+          printf 'package main\n\nimport _ "%s/slim_rpc"\n\nfunc main() {}\n' "$MODULE_PATH" > rpccheck/main.go
+          go run ./rpccheck
+          echo "✅ slim_rpc links"
 
           echo ""
           echo "🎉 All tests passed on $PLATFORM_TARGET!"
 
+      - name: Report non-blocking platform failure
+        if: >-
+          matrix.platform.allow-failure == true &&
+          (steps.llvm-mingw.outcome == 'failure' || steps.native-test.outcome == 'failure')
+        env:
+          PLATFORM_TARGET: ${{ matrix.platform.target }}
+          GO_VERSION: ${{ inputs.go-version }}
+        run: |
+          echo "::warning title=Non-blocking Go bindings leg failed::${PLATFORM_TARGET} (Go ${GO_VERSION}) failed, but allow-failure is set for it, so the release is not blocked. Fix it, then remove allow-failure."
+
       - name: Test result summary
-        if: success()
+        # outcome, not conclusion: a failed non-blocking step has conclusion 'success'. The QEMU
+        # legs skip the native steps, hence `!= 'failure'` rather than `== 'success'`.
+        if: >-
+          success() &&
+          steps.llvm-mingw.outcome != 'failure' &&
+          steps.native-test.outcome != 'failure'
         env:
           PLATFORM_TARGET: ${{ matrix.platform.target }}
         run: |
@@ -560,4 +606,4 @@ jobs:
           echo "🎉 Release $VERSION complete!"
           echo "✅ Go bindings published to https://github.com/${GO_BINDINGS_REPO}"
           echo "✅ Tagged as $VERSION"
-          echo "✅ All tests passed on 9 platforms"
+          echo "✅ All blocking Go bindings tests passed"

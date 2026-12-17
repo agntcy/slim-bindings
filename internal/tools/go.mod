@@ -1,6 +1,6 @@
 module github.com/agntcy/slim-bindings/internal/tools
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/daixiang0/gci v0.13.7

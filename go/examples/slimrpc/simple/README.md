@@ -4,7 +4,7 @@ This example demonstrates all slimrpc RPC patterns in Go with comprehensive clie
 
 ## Prerequisites
 
-- Go 1.25+ (see `go.mod`)
+- Go 1.26.12+ (see `go.mod`)
 - Go bindings generated locally: this module uses a `replace` directive pointing at
   `../../../slim_bindings`, so run `task generate` from the `go/` directory first
 - Running SLIM server on `localhost:46357` (`task examples:server` from `go/`)

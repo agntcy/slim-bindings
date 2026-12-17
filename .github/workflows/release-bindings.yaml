@@ -145,7 +145,7 @@ jobs:
             - macOS x86_64 (Intel)
             - macOS aarch64 (Apple Silicon)
             - Windows x86_64 (GNU and MSVC)
-            - Windows aarch64 (MSVC)
+            - Windows aarch64 (MSVC and GNU LLVM)
 
             Built from commit: ${{ github.sha }}
 

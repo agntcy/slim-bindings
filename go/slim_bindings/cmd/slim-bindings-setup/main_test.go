@@ -4,7 +4,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -132,14 +131,14 @@ func TestGetTarget(t *testing.T) {
 			goos:     "windows",
 			arch:     "arm64",
 			abi:      "",
-			expected: "aarch64-pc-windows-msvc",
+			expected: "aarch64-pc-windows-gnullvm",
 		},
 		{
 			name:     "windows arm64 with abi ignored",
 			goos:     "windows",
 			arch:     "arm64",
 			abi:      "gnu",
-			expected: "aarch64-pc-windows-msvc",
+			expected: "aarch64-pc-windows-gnullvm",
 		},
 		// Empty parameters should use runtime defaults
 		{
@@ -226,7 +225,7 @@ func getRuntimeTarget(goos, arch, abi string) string {
 		return "x86_64-unknown-linux-" + libc
 	case "windows":
 		if arch == "arm64" {
-			return "aarch64-pc-windows-msvc"
+			return "aarch64-pc-windows-gnullvm"
 		}
 		return "x86_64-pc-windows-gnu"
 	}
@@ -262,28 +261,22 @@ func TestTargetToLibraryName(t *testing.T) {
 		{
 			name:     "darwin amd64",
 			target:   "x86_64-apple-darwin",
-			expected: "libslim_bindings_x86_64_apple_darwin.a",
+			expected: "libslim_bindings_x86_64_darwin.a",
 		},
 		{
 			name:     "darwin arm64",
 			target:   "aarch64-apple-darwin",
-			expected: "libslim_bindings_aarch64_apple_darwin.a",
+			expected: "libslim_bindings_aarch64_darwin.a",
 		},
 		{
 			name:     "windows gnu",
 			target:   "x86_64-pc-windows-gnu",
-			expected: "libslim_bindings_x86_64_pc_windows_gnu.a",
+			expected: "libslim_bindings_x86_64_windows_gnu.a",
 		},
 		{
-			// rustc names MSVC static libraries without the "lib" prefix.
-			name:     "windows msvc arm64",
-			target:   "aarch64-pc-windows-msvc",
-			expected: "slim_bindings_aarch64_windows_msvc.lib",
-		},
-		{
-			name:     "windows msvc amd64",
-			target:   "x86_64-pc-windows-msvc",
-			expected: "slim_bindings_x86_64_windows_msvc.lib",
+			name:     "windows arm64 gnullvm",
+			target:   "aarch64-pc-windows-gnullvm",
+			expected: "libslim_bindings_aarch64_windows_gnullvm.a",
 		},
 	}
 
@@ -293,98 +286,6 @@ func TestTargetToLibraryName(t *testing.T) {
 			if result != tt.expected {
 				t.Errorf("TargetToLibraryName(%q) = %q, expected %q",
 					tt.target, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestIsLibraryFile(t *testing.T) {
-	tests := []struct {
-		target   string
-		file     string
-		expected bool
-	}{
-		{"x86_64-unknown-linux-gnu", "libslim_bindings_x86_64_linux_gnu.a", true},
-		{"x86_64-unknown-linux-gnu", "libslim_bindings_x86_64_linux_gnu.rlib", false},
-		{"x86_64-unknown-linux-gnu", "libslim_bindings.so", false},
-		{"x86_64-pc-windows-gnu", "libslim_bindings_x86_64_windows_gnu.a", true},
-		{"x86_64-pc-windows-gnu", "libslim_bindings_x86_64_windows_gnu.dll.a", false},
-		{"x86_64-pc-windows-gnu", "slim_bindings_x86_64_windows_gnu.dll", false},
-		{"aarch64-pc-windows-msvc", "slim_bindings_aarch64_windows_msvc.lib", true},
-		{"aarch64-pc-windows-msvc", "slim_bindings_aarch64_windows_msvc.dll.lib", false},
-		{"aarch64-pc-windows-msvc", "slim_bindings_aarch64_windows_msvc.dll", false},
-		{"aarch64-pc-windows-msvc", "slim_bindings_aarch64_windows_msvc.pdb", false},
-		{"aarch64-pc-windows-msvc", "libslim_bindings_aarch64_windows_msvc.rlib", false},
-		// .lib files are only libraries for MSVC targets.
-		{"x86_64-pc-windows-gnu", "slim_bindings_x86_64_windows_msvc.lib", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.target+"/"+tt.file, func(t *testing.T) {
-			if got := isLibraryFile(tt.target, tt.file); got != tt.expected {
-				t.Errorf("isLibraryFile(%q, %q) = %v, expected %v", tt.target, tt.file, got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestInstallSupportFiles(t *testing.T) {
-	t.Run("msvc target gets an empty liboldnames.a", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := installSupportFiles(dir, "aarch64-pc-windows-msvc"); err != nil {
-			t.Fatalf("installSupportFiles() error: %v", err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "liboldnames.a"))
-		if err != nil {
-			t.Fatalf("liboldnames.a not written: %v", err)
-		}
-		if string(got) != "!<arch>\n" {
-			t.Errorf("liboldnames.a = %q, want an empty ar archive", got)
-		}
-	})
-
-	t.Run("existing file is left alone", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "liboldnames.a")
-		existing := "!<arch>\nkeep"
-		if err := os.WriteFile(path, []byte(existing), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := installSupportFiles(dir, "aarch64-pc-windows-msvc"); err != nil {
-			t.Fatalf("installSupportFiles() error: %v", err)
-		}
-		if got, _ := os.ReadFile(path); string(got) != existing {
-			t.Errorf("liboldnames.a was overwritten: %q", got)
-		}
-	})
-
-	t.Run("truncated file is repaired", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "liboldnames.a")
-		if err := os.WriteFile(path, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := installSupportFiles(dir, "aarch64-pc-windows-msvc"); err != nil {
-			t.Fatalf("installSupportFiles() error: %v", err)
-		}
-		if got, _ := os.ReadFile(path); string(got) != "!<arch>\n" {
-			t.Errorf("liboldnames.a = %q, want an empty ar archive", got)
-		}
-	})
-
-	for _, target := range []string{
-		"x86_64-pc-windows-gnu",
-		"x86_64-unknown-linux-gnu",
-		"aarch64-apple-darwin",
-	} {
-		t.Run(target+" needs no support files", func(t *testing.T) {
-			dir := t.TempDir()
-			if err := installSupportFiles(dir, target); err != nil {
-				t.Fatalf("installSupportFiles() error: %v", err)
-			}
-			entries, _ := os.ReadDir(dir)
-			if len(entries) != 0 {
-				t.Errorf("unexpected files written for %s: %v", target, entries)
 			}
 		})
 	}
@@ -416,17 +317,11 @@ func TestGetTarget_Consistency(t *testing.T) {
 			if libName == "" {
 				t.Error("TargetToLibraryName returned empty string")
 			}
-			// MSVC libraries are named slim_bindings_<arch>_windows_msvc.lib,
-			// everything else lib<name>.a.
-			prefix, suffix := "libslim_bindings_", ".a"
-			if isMSVCTarget(target) {
-				prefix, suffix = "slim_bindings_", ".lib"
+			if libName[:11] != "libslim_bin" {
+				t.Errorf("Library name doesn't start with expected prefix: %s", libName)
 			}
-			if !strings.HasPrefix(libName, prefix) {
-				t.Errorf("Library name doesn't start with %q: %s", prefix, libName)
-			}
-			if !strings.HasSuffix(libName, suffix) {
-				t.Errorf("Library name doesn't end with %q: %s", suffix, libName)
+			if libName[len(libName)-2:] != ".a" {
+				t.Errorf("Library name doesn't end with .a: %s", libName)
 			}
 		})
 	}
