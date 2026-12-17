@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.0](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.5.1...slim-bindings-v3.6.0) - 2026-12-17
+
+### Added
+
+- *(rust)* release bindings on slim 3.6.0 ([#187](https://github.com/agntcy/slim-bindings/pull/187))
+
 ## [3.5.1](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.5.0...slim-bindings-v3.5.1) - 2026-12-17
 
 ### Other
