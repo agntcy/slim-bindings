@@ -60,6 +60,7 @@ tasks:
         #cgo darwin,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_darwin -Wl,-undefined,dynamic_lookup
         #cgo darwin,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_darwin -Wl,-undefined,dynamic_lookup
         #cgo windows,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_windows_gnu -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lgcc_eh -lgcc -lkernel32 -lole32 -lsynchronization
+        #cgo windows,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_windows_msvc -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lkernel32 -lole32
         #include <slim_bindings.h>
         */
         import "C"
@@ -122,6 +123,7 @@ tasks:
         #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_darwin -Wl,-undefined,dynamic_lookup
         #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_darwin -Wl,-undefined,dynamic_lookup
         #cgo windows,amd64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_windows_gnu -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lgcc_eh -lgcc -lkernel32 -lole32 -lsynchronization
+        #cgo windows,arm64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_windows_msvc -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lkernel32 -lole32
         #include <slim_rpc.h>
         */
         import "C"
@@ -246,14 +248,23 @@ tasks:
             LIB_NAME="lib{{.LIB_NAME}}_${LIB_ARCH}_linux_${TARGET_ABI}.a"
             ;;
           windows)
-            if [ -z "$TARGET_ABI" ]; then
-              TARGET_ABI="gnu"
-            fi
-            if [ "$TARGET_ARCH" != "amd64" ] && [ "$TARGET_ARCH" != "x86_64" ]; then
-              echo "Unsupported TARGETARCH for windows: $TARGET_ARCH"
-              exit 1
-            fi
-            LIB_NAME="lib{{.LIB_NAME}}_x86_64_windows_${TARGET_ABI}.a"
+            case "$TARGET_ARCH" in
+              amd64|x86_64)
+                if [ -z "$TARGET_ABI" ]; then
+                  TARGET_ABI="gnu"
+                fi
+                LIB_NAME="lib{{.LIB_NAME}}_x86_64_windows_${TARGET_ABI}.a"
+                ;;
+              arm64|aarch64)
+                # Only the MSVC-ABI library exists for arm64 (no aarch64 MinGW
+                # Rust target); rustc names it without the lib prefix.
+                LIB_NAME="{{.LIB_NAME}}_aarch64_windows_msvc.lib"
+                ;;
+              *)
+                echo "Unsupported TARGETARCH for windows: $TARGET_ARCH"
+                exit 1
+                ;;
+            esac
             ;;
           *)
             echo "Unsupported TARGETOS: $TARGET_OS"
@@ -293,8 +304,8 @@ tasks:
     status:
       # --version prints the semver without the tag's leading "v" (e.g. "uniffi-bindgen 0.7.1+v0.31.0"),
       # so match without it; otherwise the install is never skipped, even when ~/.cargo/bin is cached.
-      - "command -v uniffi-bindgen-go >/dev/null && uniffi-bindgen-go --version
-        2>/dev/null | grep -Fq '{{trimPrefix \"v\" .VERSION}}'"
+      - 'command -v uniffi-bindgen-go >/dev/null && uniffi-bindgen-go --version
+        2>/dev/null | grep -Fq ''{{trimPrefix "v" .VERSION}}'''
     cmds:
       - echo "📦 Installing uniffi-bindgen-go..."
       - "cargo install uniffi-bindgen-go --git
@@ -339,6 +350,14 @@ tasks:
         echo "   $TARGET → $DEST_NAME ($((file_size / 1024 / 1024))MB)"
         cp "$LIB_PATH" "$DEST_DIR/$DEST_NAME"
 
+        # The Windows MSVC static library carries /DEFAULTLIB:oldnames.lib directives
+        # that llvm-mingw's lld resolves as -loldnames. llvm-mingw has no such library
+        # and cgo rejects -Wl,/nodefaultlib, so provide an empty archive next to it
+        # (the same file slim-bindings-setup writes into the cgo cache).
+        if [ "$OS" = "windows" ] && [ "$ABI" = "msvc" ] && [ "$ARCH" = "aarch64" ]; then
+          printf '!<arch>\n' > "$DEST_DIR/liboldnames.a"
+        fi
+
         # Rust's precompiled standard library objects carry embedded LLVM bitcode, which ends up in
         # the static library. Since Go 1.26.11 cmd/go refuses to link a cgo input under the module,
         # GOMODCACHE or the temp dir that has LTO sections ("disallowed LTO section \".llvmbc\""),
@@ -361,8 +380,14 @@ tasks:
             REMOVE_ARGS="$REMOVE_ARGS --remove-section=$section"
           done
           # shellcheck disable=SC2086
-          "$OBJCOPY" $REMOVE_ARGS "$DEST_DIR/$DEST_NAME"
-          echo "   Stripped embedded LLVM bitcode with $(basename "$OBJCOPY")"
+          if "$OBJCOPY" $REMOVE_ARGS "$DEST_DIR/$DEST_NAME"; then
+            echo "   Stripped embedded LLVM bitcode with $(basename "$OBJCOPY")"
+          elif [ "$LIB_EXT" = "lib" ]; then
+            # Not every llvm-objcopy build can rewrite COFF archives (.lib).
+            echo "   WARNING: $(basename "$OBJCOPY") could not strip $DEST_NAME; embedded LLVM bitcode left in place"
+          else
+            exit 1
+          fi
         else
           echo "   WARNING: llvm-objcopy not found; embedded LLVM bitcode left in $DEST_NAME"
           echo "   Go >= 1.26.11 rejects it; install LLVM (llvm-objcopy) or rustup component llvm-tools"
@@ -429,6 +454,8 @@ tasks:
       - rm slim_bindings/slim_rpc/slim_rpc.go || true
       - rm slim_bindings/slim_rpc/slim_rpc.h || true
       - rm slim_bindings/libslim_bindings_*.a || true
+      - rm slim_bindings/slim_bindings_*.lib || true
+      - rm slim_bindings/liboldnames.a || true
       - echo "Clean complete"
     silent: true
 

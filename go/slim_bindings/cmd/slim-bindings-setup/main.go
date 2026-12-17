@@ -110,6 +110,12 @@ func GetTarget(goos, arch, abi string) string {
 		}
 		return fmt.Sprintf("x86_64-unknown-linux-%s", libc)
 	case "windows":
+		// Go's cgo on Windows needs a GNU-style (MinGW / llvm-mingw) C toolchain.
+		// amd64 uses the MinGW static library. There is no aarch64 MinGW library,
+		// so arm64 links the MSVC-ABI static library through llvm-mingw's lld.
+		if arch == "arm64" {
+			return "aarch64-pc-windows-msvc"
+		}
 		return "x86_64-pc-windows-gnu"
 	}
 
@@ -129,9 +135,25 @@ func GetCacheDir() (string, error) {
 	return filepath.Join(gopath, ".cgo-cache", cacheDirName, version), nil
 }
 
+// isMSVCTarget reports whether target is a Windows MSVC-ABI Rust target triple.
+func isMSVCTarget(target string) bool {
+	return strings.HasSuffix(target, "-windows-msvc")
+}
+
 // TargetToLibraryName converts a Rust target triple to the library name format.
 // Example: "aarch64-unknown-linux-gnu" -> "libslim_bindings_aarch64_linux_gnu.a"
+//
+// Windows MSVC targets are the exception: rustc names their static library
+// without the "lib" prefix and with a ".lib" extension, and the release archive
+// keeps that name. Example: "aarch64-pc-windows-msvc" ->
+// "slim_bindings_aarch64_windows_msvc.lib". The cgo directive links it with
+// -lslim_bindings_aarch64_windows_msvc (lld resolves "<name>.lib").
 func TargetToLibraryName(target string) string {
+	if isMSVCTarget(target) {
+		arch, _, _ := strings.Cut(target, "-")
+		return fmt.Sprintf("slim_bindings_%s_windows_msvc.lib", arch)
+	}
+
 	// Replace hyphens with underscores and remove "unknown-" prefix
 	name := strings.ReplaceAll(target, "-unknown-", "_")
 	name = strings.ReplaceAll(name, "-", "_")
@@ -162,6 +184,53 @@ func LibraryPath(target string) (string, error) {
 func IsLibraryInstalled(target string) bool {
 	_, err := LibraryPath(target)
 	return err == nil
+}
+
+// emptyArchive is the smallest valid "ar" archive: just the global header.
+const emptyArchive = "!<arch>\n"
+
+// supportFiles returns the extra files, name -> content, that must sit next to
+// the native library for cgo to link it.
+//
+// The MSVC static library carries "/DEFAULTLIB:oldnames.lib" directives. With an
+// llvm-mingw toolchain lld turns them into "-loldnames" and fails if
+// liboldnames.a cannot be found; llvm-mingw does not ship it (its C runtime
+// already provides the POSIX-style names oldnames.lib exists for). cgo rejects
+// "-Wl,/nodefaultlib:oldnames.lib", so provide an empty archive instead.
+func supportFiles(target string) map[string]string {
+	if isMSVCTarget(target) {
+		return map[string]string{"liboldnames.a": emptyArchive}
+	}
+	return nil
+}
+
+// installSupportFiles writes the support files for target into dir, leaving
+// existing files untouched.
+func installSupportFiles(dir, target string) error {
+	for name, content := range supportFiles(target) {
+		path := filepath.Join(dir, name)
+		// Rewrite a truncated file (e.g. an interrupted earlier run) too.
+		if info, err := os.Stat(path); err == nil && info.Size() >= int64(len(content)) {
+			continue
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return fmt.Errorf("failed to write %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// isLibraryFile reports whether a release archive entry is the static library
+// to extract for target: the ".a" archive, or, for Windows MSVC targets, the
+// ".lib" static library. Import libraries (".dll.a", ".dll.lib") never are.
+func isLibraryFile(target, name string) bool {
+	if strings.HasSuffix(name, ".a") {
+		return !strings.HasSuffix(name, ".dll.a")
+	}
+	if isMSVCTarget(target) && strings.HasSuffix(name, ".lib") {
+		return !strings.HasSuffix(name, ".dll.lib")
+	}
+	return false
 }
 
 // DownloadLibrary downloads the library for the specified platform.
@@ -222,8 +291,7 @@ func DownloadLibrary(target string) error {
 	for _, file := range zipReader.File {
 		// Only extract library files
 		name := file.Name
-		isLibrary := strings.HasSuffix(name, ".a") && !strings.HasSuffix(name, ".dll.a")
-		if !isLibrary {
+		if !isLibraryFile(target, name) {
 			continue
 		}
 
@@ -272,6 +340,10 @@ func DownloadLibrary(target string) error {
 		return fmt.Errorf("no library files found in archive")
 	}
 
+	if err := installSupportFiles(cacheDir, target); err != nil {
+		return err
+	}
+
 	fmt.Printf("✅ Library installed to: %s\n", cacheDir)
 	return nil
 }
@@ -315,6 +387,10 @@ func main() {
 
 	if IsLibraryInstalled(target) {
 		libPath, _ := LibraryPath(target)
+		if err := installSupportFiles(filepath.Dir(libPath), target); err != nil {
+			fmt.Fprintf(os.Stderr, "\n❌ Error: %v\n", err)
+			os.Exit(1)
+		}
 		fmt.Println("✅ Library already installed!")
 		fmt.Printf("   Location: %s\n", libPath)
 		return

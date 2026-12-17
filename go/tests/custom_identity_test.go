@@ -30,19 +30,6 @@ type testPair struct {
 	key  *ecdsa.PrivateKey
 }
 
-func parseCertPEM(t *testing.T, text string) *x509.Certificate {
-	t.Helper()
-	block, _ := pem.Decode([]byte(text))
-	if block == nil {
-		t.Fatal("no PEM block")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cert
-}
-
 // The test PKI, generated once per run: a CA, and the certificates of alice and bob
 // (CN = org/example/alice, org/example/bob) issued by it.
 var (
@@ -211,10 +198,15 @@ type certProvider struct {
 
 func newCertProvider(t *testing.T, pair *testPair) *certProvider {
 	t.Helper()
+	// The raw 32-byte big-endian scalar.
+	secret, err := pair.key.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &certProvider{
 		pair: pair,
 		keys: slim.SignatureKeys{
-			SecretKey: pair.key.D.FillBytes(make([]byte, 32)),
+			SecretKey: secret,
 			PublicKey: sec1(t, pair.cert),
 		},
 	}

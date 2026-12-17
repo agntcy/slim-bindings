@@ -187,7 +187,8 @@ jobs:
           - linux/arm64-musl (aarch64-unknown-linux-musl)
           - darwin/arm64 (aarch64-apple-darwin)
           - darwin/amd64 (x86_64-apple-darwin)
-          - windows/amd64 (x86_64-pc-windows-msvc)"
+          - windows/amd64 (x86_64-pc-windows-gnu)
+          - windows/arm64 (aarch64-pc-windows-msvc)"
 
           # Create pre-release tag so Go can resolve by version (not pseudo-version)
           git tag -a "$VERSION" -m "Pre-release $VERSION"
@@ -237,6 +238,9 @@ jobs:
           - runner: windows-latest
             os: windows
             target: x86_64-pc-windows-gnu
+          - runner: windows-11-arm
+            os: windows
+            target: aarch64-pc-windows-msvc
           # macOS variants
           - runner: macos-15-intel
             os: macos
@@ -352,6 +356,9 @@ jobs:
           PLATFORM_TARGET: ${{ matrix.platform.target }}
           PLATFORM_RUNNER: ${{ matrix.platform.runner }}
           GO_BINDINGS_REPO_NAME: ${{ env.GO_BINDINGS_REPO }}
+          # llvm-mingw provides the cgo C compiler on windows/arm64 (no MinGW gcc there).
+          LLVM_MINGW_VERSION: "20261215"
+          LLVM_MINGW_SHA256: "229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6"
         run: |
           # Extract version from tag name
           VERSION="${REF_NAME}"
@@ -383,6 +390,23 @@ jobs:
             gcc --version || echo "⚠️  MinGW GCC not found in PATH"
           fi
 
+          # Windows arm64 has no MinGW gcc: cgo needs llvm-mingw's clang (UCRT flavour,
+          # native arm64 host build), pinned by version and checked against its SHA-256.
+          if [[ "$PLATFORM_TARGET" == "aarch64-pc-windows-msvc" ]]; then
+            echo "🔧 Setting up llvm-mingw ($LLVM_MINGW_VERSION)"
+            LLVM_MINGW_NAME="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-aarch64"
+            TMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
+            curl --proto '=https' --tlsv1.2 -fsSL -o "$TMP_DIR/$LLVM_MINGW_NAME.zip" \
+              "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${LLVM_MINGW_NAME}.zip"
+            echo "${LLVM_MINGW_SHA256}  $TMP_DIR/$LLVM_MINGW_NAME.zip" | sha256sum -c -
+            # bsdtar ships with Windows and reads zip archives.
+            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$TMP_DIR/$LLVM_MINGW_NAME.zip")" -C "$(cygpath -w "$TMP_DIR")"
+            export PATH="$TMP_DIR/$LLVM_MINGW_NAME/bin:$PATH"
+            export CC=aarch64-w64-mingw32-clang
+            export CGO_ENABLED=1
+            "$CC" --version
+          fi
+
           # Initialize a test Go module
           go mod init test
           echo "✅ Created test module"
@@ -402,6 +426,16 @@ jobs:
 
           # Run the test program
           go run main.go
+
+          # slim_rpc links the same native library as the root package; on
+          # windows/arm64 it relies on the MSVC shim carried by the root package,
+          # so link a program that imports it too.
+          if [[ "$PLATFORM_TARGET" == "aarch64-pc-windows-msvc" ]]; then
+            mkdir rpccheck
+            printf 'package main\n\nimport _ "%s/slim_rpc"\n\nfunc main() {}\n' "$MODULE_PATH" > rpccheck/main.go
+            go run ./rpccheck
+            echo "✅ slim_rpc links"
+          fi
 
           echo ""
           echo "🎉 All tests passed on $PLATFORM_TARGET!"
@@ -526,4 +560,4 @@ jobs:
           echo "🎉 Release $VERSION complete!"
           echo "✅ Go bindings published to https://github.com/${GO_BINDINGS_REPO}"
           echo "✅ Tagged as $VERSION"
-          echo "✅ All tests passed on 8 platforms"
+          echo "✅ All tests passed on 9 platforms"
