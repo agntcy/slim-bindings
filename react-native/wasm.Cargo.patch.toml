@@ -16,8 +16,8 @@
 [dependencies]
 wasm-bindgen = "=0.2.128"
 getrandom = { version = "0.4", features = ["wasm_js"] }
-agntcy-slim-mls = "=0.6.2"
-agntcy-slim-persistence = "=0.2.4"
+agntcy-slim-mls = "=0.7.0"
+agntcy-slim-persistence = "=0.2.5"
 
 [profile.release.package."*"]
 opt-level = "z"
