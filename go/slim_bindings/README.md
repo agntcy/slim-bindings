@@ -151,6 +151,9 @@ The schema lives at `crates/config/src/schema/client-config.schema.json` in the
 
 - **Setup is per version**: Run `slim-bindings-setup` once for each bindings version you use; libraries are cached under `$GOPATH/.cgo-cache/slim-bindings/<version>`
 - **Native dependencies**: The bindings use native libraries under the hood via [CGO](https://go.dev/wiki/cgo), so a C compiler is required
+- **Windows**: CGO needs a GNU-style C toolchain on `PATH`.
+  - `windows/amd64`: [MinGW-w64](https://www.mingw-w64.org/) (`gcc`).
+  - `windows/arm64`: [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (`aarch64-w64-mingw32-clang`, built for the UCRT runtime). Set `CC=aarch64-w64-mingw32-clang`. The setup tool downloads the `aarch64-pc-windows-gnullvm` library.
 
 ## slimrpc (SLIM Remote Procedure Call)
 

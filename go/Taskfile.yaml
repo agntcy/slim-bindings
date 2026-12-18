@@ -60,6 +60,7 @@ tasks:
         #cgo darwin,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_darwin -Wl,-undefined,dynamic_lookup
         #cgo darwin,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_darwin -Wl,-undefined,dynamic_lookup
         #cgo windows,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_windows_gnu -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lgcc_eh -lgcc -lkernel32 -lole32 -lsynchronization
+        #cgo windows,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_windows_gnullvm -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lkernel32 -lole32 -lsynchronization
         #include <slim_bindings.h>
         */
         import "C"
@@ -122,6 +123,7 @@ tasks:
         #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_darwin -Wl,-undefined,dynamic_lookup
         #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_darwin -Wl,-undefined,dynamic_lookup
         #cgo windows,amd64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_x86_64_windows_gnu -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lgcc_eh -lgcc -lkernel32 -lole32 -lsynchronization
+        #cgo windows,arm64 LDFLAGS: -L${SRCDIR}/.. -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/{{.VERSION}} -lslim_bindings_aarch64_windows_gnullvm -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lkernel32 -lole32 -lsynchronization
         #include <slim_rpc.h>
         */
         import "C"
@@ -246,14 +248,22 @@ tasks:
             LIB_NAME="lib{{.LIB_NAME}}_${LIB_ARCH}_linux_${TARGET_ABI}.a"
             ;;
           windows)
-            if [ -z "$TARGET_ABI" ]; then
-              TARGET_ABI="gnu"
-            fi
-            if [ "$TARGET_ARCH" != "amd64" ] && [ "$TARGET_ARCH" != "x86_64" ]; then
-              echo "Unsupported TARGETARCH for windows: $TARGET_ARCH"
-              exit 1
-            fi
-            LIB_NAME="lib{{.LIB_NAME}}_x86_64_windows_${TARGET_ABI}.a"
+            case "$TARGET_ARCH" in
+              amd64|x86_64)
+                if [ -z "$TARGET_ABI" ]; then
+                  TARGET_ABI="gnu"
+                fi
+                LIB_NAME="lib{{.LIB_NAME}}_x86_64_windows_${TARGET_ABI}.a"
+                ;;
+              arm64|aarch64)
+                # arm64 uses the LLVM/MinGW (UCRT) Rust target, linked with llvm-mingw.
+                LIB_NAME="lib{{.LIB_NAME}}_aarch64_windows_gnullvm.a"
+                ;;
+              *)
+                echo "Unsupported TARGETARCH for windows: $TARGET_ARCH"
+                exit 1
+                ;;
+            esac
             ;;
           *)
             echo "Unsupported TARGETOS: $TARGET_OS"
@@ -293,8 +303,8 @@ tasks:
     status:
       # --version prints the semver without the tag's leading "v" (e.g. "uniffi-bindgen 0.7.1+v0.31.0"),
       # so match without it; otherwise the install is never skipped, even when ~/.cargo/bin is cached.
-      - "command -v uniffi-bindgen-go >/dev/null && uniffi-bindgen-go --version
-        2>/dev/null | grep -Fq '{{trimPrefix \"v\" .VERSION}}'"
+      - 'command -v uniffi-bindgen-go >/dev/null && uniffi-bindgen-go --version
+        2>/dev/null | grep -Fq ''{{trimPrefix "v" .VERSION}}'''
     cmds:
       - echo "📦 Installing uniffi-bindgen-go..."
       - "cargo install uniffi-bindgen-go --git
@@ -343,29 +353,131 @@ tasks:
         # the static library. Since Go 1.26.11 cmd/go refuses to link a cgo input under the module,
         # GOMODCACHE or the temp dir that has LTO sections ("disallowed LTO section \".llvmbc\""),
         # so strip them. Nothing links against the bitcode (no cross-language LTO).
+        # cmd/go does not just check the files named by -l: for every -L directory that lies under
+        # the current directory, GOMODCACHE or the temp dir it scans *every* .a/.lib/.o in it
+        # (including the members of archives), so the library can not simply be left unstripped
+        # next to the bindings, and a failure to strip is fatal for COFF archives below.
         case "$OS" in
           darwin) BITCODE_SECTIONS="__LLVM,__bitcode __LLVM,__cmdline" ;;
           *)      BITCODE_SECTIONS=".llvmbc .llvmcmd" ;;
         esac
-        OBJCOPY=""
-        RUST_OBJCOPY="$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')/bin/rust-objcopy"
-        for candidate in llvm-objcopy-19 llvm-objcopy "$RUST_OBJCOPY"; do
-          if command -v "$candidate" > /dev/null 2>&1; then
-            OBJCOPY="$candidate"
-            break
+        RUST_BIN="$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')/bin"
+        if [ "$LIB_EXT" = "lib" ] || [ "$ABI" = "gnullvm" ]; then
+          # COFF archive of an LLVM-based Windows target (gnullvm; .lib for MSVC). llvm-objcopy can
+          # not rewrite COFF archives ("unsupported object file format") but it can rewrite the
+          # COFF objects inside them, so: extract the members, strip those that carry bitcode, and
+          # replace exactly those members in place with llvm-ar (which keeps the archive's format,
+          # member order and symbol tables, and leaves members that share a name untouched; that is
+          # why the archive is not simply re-created from the extracted files).
+          LIB_ABS="$(pwd)/$DEST_DIR/$DEST_NAME"
+          SCAN_RC=0
+          LC_ALL=C grep -q -a -F -e .llvmbc -e .llvmcmd "$LIB_ABS" || SCAN_RC=$?
+          if [ "$SCAN_RC" -gt 1 ]; then
+            rm -f "$LIB_ABS"
+            echo "ERROR: could not scan $DEST_NAME for embedded LLVM bitcode (grep exit $SCAN_RC)"
+            exit 1
           fi
-        done
-        if [ -n "$OBJCOPY" ]; then
-          REMOVE_ARGS=""
-          for section in $BITCODE_SECTIONS; do
-            REMOVE_ARGS="$REMOVE_ARGS --remove-section=$section"
-          done
-          # shellcheck disable=SC2086
-          "$OBJCOPY" $REMOVE_ARGS "$DEST_DIR/$DEST_NAME"
-          echo "   Stripped embedded LLVM bitcode with $(basename "$OBJCOPY")"
+          if [ "$SCAN_RC" -eq 1 ]; then
+            echo "   No embedded LLVM bitcode in $DEST_NAME; nothing to strip"
+          elif [ -n "${SKIP_BITCODE_STRIP:-}" ]; then
+            echo "   WARNING: SKIP_BITCODE_STRIP is set; embedded LLVM bitcode left in $DEST_NAME."
+            echo "   Go >= 1.26.11 will reject it at link time (\"disallowed LTO section\")."
+          else
+            OBJCOPY=""
+            for candidate in llvm-objcopy-19 llvm-objcopy "$RUST_BIN/llvm-objcopy" "$RUST_BIN/llvm-objcopy.exe" "$RUST_BIN/rust-objcopy" "$RUST_BIN/rust-objcopy.exe"; do
+              if command -v "$candidate" > /dev/null 2>&1; then
+                OBJCOPY="$candidate"
+                break
+              fi
+            done
+            AR=""
+            for candidate in llvm-ar-19 llvm-ar "$RUST_BIN/llvm-ar" "$RUST_BIN/llvm-ar.exe"; do
+              if command -v "$candidate" > /dev/null 2>&1; then
+                AR="$candidate"
+                break
+              fi
+            done
+            # On any failure remove the library (and llvm-ar's leftover temp archive): an
+            # unstripped library next to the bindings only fails later, at Go link time.
+            strip_fail() {
+              rm -f "$LIB_ABS" "$LIB_ABS".temp-archive-*
+              echo "ERROR: $*"
+              exit 1
+            }
+            if [ -z "$OBJCOPY" ] || [ -z "$AR" ]; then
+              echo "ERROR: $DEST_NAME contains embedded LLVM bitcode (.llvmbc/.llvmcmd) that must be stripped, but"
+              [ -z "$OBJCOPY" ] && echo "       llvm-objcopy was not found (tried llvm-objcopy-19, llvm-objcopy, rust-objcopy)"
+              [ -z "$AR" ] && echo "       llvm-ar was not found (tried llvm-ar-19, llvm-ar)"
+              echo "       Go >= 1.26.11 rejects such a library at link time (\"disallowed LTO section\")."
+              echo "       Put LLVM's bin directory (e.g. llvm-mingw, which windows/arm64 cgo needs anyway) on PATH,"
+              echo "       or run: rustup component add llvm-tools. With Go < 1.26.11 you can set SKIP_BITCODE_STRIP=1."
+              rm -f "$LIB_ABS"
+              exit 1
+            fi
+            WORK="$(mktemp -d)" || strip_fail "mktemp -d failed"
+            trap 'rm -rf "$WORK"' EXIT
+            mkdir "$WORK/members"
+            REMOVE_ARGS=""
+            for section in $BITCODE_SECTIONS; do
+              REMOVE_ARGS="$REMOVE_ARGS --remove-section=$section"
+            done
+            COUNT_BEFORE=$("$AR" t "$LIB_ABS" | wc -l | tr -d ' ')
+            ( cd "$WORK/members" && "$AR" x "$LIB_ABS" ) || strip_fail "$(basename "$AR") could not extract $DEST_NAME into $WORK (disk full?)"
+            # Replace the members in small batches (the command line limit on Windows is 32K chars).
+            STRIPPED=0
+            BATCH=0
+            set --
+            # (-r instead of a file glob: thousands of names would overflow that limit)
+            SCAN_RC=0
+            LC_ALL=C grep -r -l -a -F -e .llvmbc -e .llvmcmd "$WORK/members" > "$WORK/with-bitcode.txt" || SCAN_RC=$?
+            if [ "$SCAN_RC" -gt 1 ]; then
+              strip_fail "grep failed while scanning the members of $DEST_NAME"
+            fi
+            while IFS= read -r member; do
+              [ -n "$member" ] || continue
+              # shellcheck disable=SC2086
+              "$OBJCOPY" $REMOVE_ARGS "$member" || strip_fail "$(basename "$OBJCOPY") could not strip embedded bitcode from archive member '$(basename "$member")' of $DEST_NAME"
+              set -- "$@" "$member"
+              STRIPPED=$((STRIPPED + 1))
+              BATCH=$((BATCH + 1))
+              if [ "$BATCH" -ge 40 ]; then
+                "$AR" r "$LIB_ABS" "$@" || strip_fail "$(basename "$AR") could not update $DEST_NAME (disk full?)"
+                set --
+                BATCH=0
+              fi
+            done < "$WORK/with-bitcode.txt"
+            if [ "$BATCH" -gt 0 ]; then
+              "$AR" r "$LIB_ABS" "$@" || strip_fail "$(basename "$AR") could not update $DEST_NAME (disk full?)"
+            fi
+            COUNT_AFTER=$("$AR" t "$LIB_ABS" | wc -l | tr -d ' ')
+            if [ "$COUNT_BEFORE" != "$COUNT_AFTER" ] || LC_ALL=C grep -q -a -F -e .llvmbc -e .llvmcmd "$LIB_ABS"; then
+              strip_fail "stripping the embedded LLVM bitcode from $DEST_NAME failed ($COUNT_BEFORE members before, $COUNT_AFTER after; bitcode may remain, e.g. in members whose names are not unique). Removed the library: Go >= 1.26.11 would reject it at link time (\"disallowed LTO section\")."
+            fi
+            echo "   Stripped embedded LLVM bitcode from $STRIPPED archive members with $(basename "$OBJCOPY") + $(basename "$AR")"
+          fi
         else
-          echo "   WARNING: llvm-objcopy not found; embedded LLVM bitcode left in $DEST_NAME"
-          echo "   Go >= 1.26.11 rejects it; install LLVM (llvm-objcopy) or rustup component llvm-tools"
+          OBJCOPY=""
+          for candidate in llvm-objcopy-19 llvm-objcopy "$RUST_BIN/rust-objcopy"; do
+            if command -v "$candidate" > /dev/null 2>&1; then
+              OBJCOPY="$candidate"
+              break
+            fi
+          done
+          if [ -n "$OBJCOPY" ]; then
+            REMOVE_ARGS=""
+            for section in $BITCODE_SECTIONS; do
+              REMOVE_ARGS="$REMOVE_ARGS --remove-section=$section"
+            done
+            # shellcheck disable=SC2086
+            if "$OBJCOPY" $REMOVE_ARGS "$DEST_DIR/$DEST_NAME"; then
+              echo "   Stripped embedded LLVM bitcode with $(basename "$OBJCOPY")"
+            else
+              exit 1
+            fi
+          else
+            echo "   WARNING: llvm-objcopy not found; embedded LLVM bitcode left in $DEST_NAME"
+            echo "   Go >= 1.26.11 rejects it; install LLVM (llvm-objcopy) or rustup component llvm-tools"
+          fi
         fi
       - echo "Libraries in slim_bindings/:"
       - ls -lah "slim_bindings/"*{{.LIB_NAME}}*.a

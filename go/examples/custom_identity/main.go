@@ -119,7 +119,10 @@ func newExampleProvider(dir, user string) (*exampleProvider, error) {
 		return nil, errors.New("private key is not ECDSA")
 	}
 	// The raw 32-byte big-endian scalar.
-	secret := key.D.FillBytes(make([]byte, 32))
+	secret, err := key.Bytes()
+	if err != nil {
+		return nil, err
+	}
 	return &exampleProvider{
 		certPEM: string(certPEM),
 		cn:      cert.Subject.CommonName,

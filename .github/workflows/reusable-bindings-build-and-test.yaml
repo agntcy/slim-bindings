@@ -119,6 +119,12 @@ jobs:
                 "exclude": false
               },
               {
+                "runner": "ubuntu-24.04",
+                "os": "linux",
+                "target": "aarch64-pc-windows-gnullvm",
+                "exclude": false
+              },
+              {
                 "runner": "macos-15-intel",
                 "build-runner": "macos-15",
                 "os": "macos",
@@ -166,8 +172,8 @@ jobs:
           # Output full matrix for build job
           echo "matrix=$(echo "$MATRIX" | jq -c .)" >> "$GITHUB_OUTPUT"
 
-          # Create filtered matrix for the Python tests: no windows-gnu, and no iOS or WASM (no wheels there)
-          MATRIX_PYTHON=$(echo "$MATRIX" | jq -c '{platform: [.platform[] | select(.target != "x86_64-pc-windows-gnu" and .os != "ios" and .os != "wasm")], exclude: .exclude}')
+          # Create filtered matrix for the Python tests: no windows-gnu/gnullvm, and no iOS or WASM (no wheels there)
+          MATRIX_PYTHON=$(echo "$MATRIX" | jq -c '{platform: [.platform[] | select((.target | test("-windows-gnu")) == false and .os != "ios" and .os != "wasm")], exclude: .exclude}')
           echo "matrix-python=$(echo "$MATRIX_PYTHON" | jq -c .)" >> "$GITHUB_OUTPUT"
 
   build-libraries:
@@ -197,6 +203,11 @@ jobs:
           # The wasm leg's target layout changed (rust/target/web is gone): -v2 makes it miss the old
           # entry, which is never updated while its key is unchanged.
           cache-key: ${{ matrix.platform.os == 'wasm' && format('{0}-v2', matrix.platform.target) || matrix.platform.target }}
+      # windows/arm64 (gnullvm) is built and linked with llvm-mingw; rust/.cargo/config.toml names
+      # its tools.
+      - name: Setup llvm-mingw
+        if: matrix.platform.target == 'aarch64-pc-windows-gnullvm'
+        uses: ./.github/actions/setup-llvm-mingw
       - name: Install cargo-binstall (prebuilt binary)
         if: matrix.platform.os == 'ios'
         # Install the prebuilt cargo-binstall so the build task's `install-cargo-binstall` step
@@ -229,7 +240,8 @@ jobs:
       # ships (Node platform packages, .NET runtimes/, Python wheels). musl
       # produced only libslim_bindings.a for several releases without failing
       # anything here, because the listing above is satisfied by the archive.
-      # windows-gnu is not asserted: it ships no cdylib-based package today.
+      # windows-gnu/gnullvm are not asserted: they ship no cdylib-based package today (Go links
+      # their static archive).
       # iOS ships only the static archive (the React Native xcframework).
       - name: Verify shared library was produced
         if: matrix.platform.os != 'wasm'
@@ -456,6 +468,62 @@ jobs:
 
           echo "Running Go bindings tests..."
           task test PROFILE=release VERSION="$VERSION"
+
+      # windows/arm64 is only exercised on a real release tag (test-go-bindings in
+      # reusable-go-bindings-release.yaml, on a windows-11-arm runner), where a failure comes too
+      # late. Catch link-level breakage on every PR instead: cross-link the generated module
+      # (root package + slim_rpc) for windows/arm64 against the static library built by the
+      # aarch64-pc-windows-gnullvm leg of build-libraries, with the same llvm-mingw clang cgo uses
+      # there. This links only; nothing is run.
+      - name: Setup llvm-mingw
+        uses: ./.github/actions/setup-llvm-mingw
+
+      - name: Cross-link Go bindings for windows/arm64 (llvm-mingw)
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+
+          # Restored by the 'Restore libraries to target folder' step. It is shipped on every run
+          # (pull requests build the full platform matrix), so its absence is a regression in the
+          # build-libraries upload, not something to skip silently.
+          LIB="$GITHUB_WORKSPACE/rust/target/aarch64-pc-windows-gnullvm/release/libslim_bindings.a"
+          if [ ! -f "$LIB" ]; then
+            echo "::error::$LIB is missing: the bindings-aarch64-pc-windows-gnullvm artifact must ship the static library (libslim_bindings.a)."
+            ls -la "$(dirname "$LIB")" || true
+            exit 1
+          fi
+
+          # Everything lives outside the repository and outside the Go module.
+          WORK="$RUNNER_TEMP/windows-arm64-crosslink"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/libs" "$WORK/prog"
+
+          # Stage the library under the name of the -l flag in the generated cgo directive
+          # (-lslim_bindings_aarch64_windows_gnullvm).
+          cp "$LIB" "$WORK/libs/libslim_bindings_aarch64_windows_gnullvm.a"
+
+          # A scratch module that uses the generated module through a replace (same layout as
+          # go/go.mod), with the unsuffixed path used in source. It has its own go.sum, so the
+          # repository stays untouched.
+          MODULE_PATH="$(cd "$GITHUB_WORKSPACE/go/slim_bindings" && go list -m)"
+          cd "$WORK/prog"
+          cat > main.go <<EOF
+          package main
+
+          import (
+          	slim "$MODULE_PATH"
+          	_ "$MODULE_PATH/slim_rpc"
+          )
+
+          func main() { slim.InitializeWithDefaults() }
+          EOF
+          go mod init crosslink
+          go mod edit -require="$MODULE_PATH@v0.0.0" -replace="$MODULE_PATH=$GITHUB_WORKSPACE/go/slim_bindings"
+          go mod tidy
+
+          GOOS=windows GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-w64-mingw32-clang \
+            CGO_LDFLAGS="-L$WORK/libs" go build -o /dev/null .
+          echo "✅ Go bindings (root package and slim_rpc) link for windows/arm64"
 
       - name: Upload Generated Go code
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

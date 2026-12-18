@@ -1,6 +1,6 @@
 module github.com/agntcy/slim-bindings/go/examples/slimrpc/simple
 
-go 1.25
+go 1.26.12
 
 require (
 	github.com/agntcy/slim-bindings-go v0.0.0

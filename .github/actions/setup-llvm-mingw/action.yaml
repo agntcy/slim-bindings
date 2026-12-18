@@ -1,0 +1,51 @@
+# Copyright AGNTCY Contributors (https://github.com/agntcy)
+# SPDX-License-Identifier: Apache-2.0
+
+---
+
+name: Setup llvm-mingw (Linux host)
+description: >-
+  Install llvm-mingw (UCRT flavour), the LLVM/MinGW toolchain that builds and links
+  windows/arm64 (aarch64-pc-windows-gnullvm), and put it on PATH. Linux runners only.
+  To refresh: pick a release on https://github.com/mstorsjo/llvm-mingw/releases, set the version
+  and the SHA-256 of both llvm-mingw-<version>-ucrt-ubuntu-22.04-<arch>.tar.xz assets
+  (`gh release view <version> --repo mstorsjo/llvm-mingw --json assets --jq
+  '.assets[] | "\(.name) \(.digest)"'`). The Windows-hosted copy used by the Go release test
+  (reusable-go-bindings-release.yaml) has its own pin.
+
+runs:
+  using: composite
+  steps:
+    - name: Install llvm-mingw
+      shell: bash
+      env:
+        LLVM_MINGW_VERSION: "20261215"
+        LLVM_MINGW_SHA256_X86_64: "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be"
+        LLVM_MINGW_SHA256_AARCH64: "8285046ceb5fb848bcdb8db2bdaef075725453b128ab339f8d4498140dd62eb5"
+      run: |
+        set -euo pipefail
+
+        # The toolchain must match the runner's architecture (the runner may be self-hosted).
+        case "${RUNNER_OS}-$(uname -m)" in
+          Linux-x86_64)  HOST_ARCH=x86_64;  LLVM_MINGW_SHA256="$LLVM_MINGW_SHA256_X86_64" ;;
+          Linux-aarch64) HOST_ARCH=aarch64; LLVM_MINGW_SHA256="$LLVM_MINGW_SHA256_AARCH64" ;;
+          *)
+            echo "::error::No llvm-mingw build for runner ${RUNNER_OS}-$(uname -m)."
+            exit 1
+            ;;
+        esac
+
+        LLVM_MINGW_NAME="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-${HOST_ARCH}"
+        INSTALL_DIR="$RUNNER_TEMP/llvm-mingw"
+        rm -rf "$INSTALL_DIR"
+        mkdir -p "$INSTALL_DIR"
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
+          -o "$INSTALL_DIR/$LLVM_MINGW_NAME.tar.xz" \
+          "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${LLVM_MINGW_NAME}.tar.xz"
+        echo "${LLVM_MINGW_SHA256}  $INSTALL_DIR/$LLVM_MINGW_NAME.tar.xz" | sha256sum -c -
+        tar -xJf "$INSTALL_DIR/$LLVM_MINGW_NAME.tar.xz" -C "$INSTALL_DIR"
+        rm -f "$INSTALL_DIR/$LLVM_MINGW_NAME.tar.xz"
+
+        LLVM_MINGW_BIN="$INSTALL_DIR/$LLVM_MINGW_NAME/bin"
+        PATH="$LLVM_MINGW_BIN:$PATH" aarch64-w64-mingw32-clang --version
+        echo "$LLVM_MINGW_BIN" >> "$GITHUB_PATH"

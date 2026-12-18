@@ -110,6 +110,11 @@ func GetTarget(goos, arch, abi string) string {
 		}
 		return fmt.Sprintf("x86_64-unknown-linux-%s", libc)
 	case "windows":
+		// arm64 uses the LLVM/MinGW (UCRT) Rust target, linked with llvm-mingw clang;
+		// there is no GNU (binutils) MinGW toolchain for windows/arm64.
+		if arch == "arm64" {
+			return "aarch64-pc-windows-gnullvm"
+		}
 		return "x86_64-pc-windows-gnu"
 	}
 
@@ -130,12 +135,17 @@ func GetCacheDir() (string, error) {
 }
 
 // TargetToLibraryName converts a Rust target triple to the library name format.
+// The vendor component is dropped, as in the names of the release assets and the
+// -l flags of the generated cgo directives.
 // Example: "aarch64-unknown-linux-gnu" -> "libslim_bindings_aarch64_linux_gnu.a"
+// Example: "aarch64-pc-windows-gnullvm" -> "libslim_bindings_aarch64_windows_gnullvm.a"
 func TargetToLibraryName(target string) string {
-	// Replace hyphens with underscores and remove "unknown-" prefix
-	name := strings.ReplaceAll(target, "-unknown-", "_")
-	name = strings.ReplaceAll(name, "-", "_")
-	return fmt.Sprintf("libslim_bindings_%s.a", name)
+	parts := strings.Split(target, "-")
+	if len(parts) >= 3 {
+		// arch-vendor-os[-abi] -> arch_os[_abi]
+		parts = append(parts[:1], parts[2:]...)
+	}
+	return fmt.Sprintf("libslim_bindings_%s.a", strings.Join(parts, "_"))
 }
 
 // LibraryPath returns the path to the native library for the specified target.
@@ -188,7 +198,7 @@ func DownloadLibrary(target string) error {
 	if err != nil {
 		return fmt.Errorf("failed to download: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		return fmt.Errorf("library not found for platform %s at version %s", target, version)
@@ -203,8 +213,8 @@ func DownloadLibrary(target string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
 	}
-	defer os.Remove(tmpFile.Name())
-	defer tmpFile.Close()
+	defer func() { _ = os.Remove(tmpFile.Name()) }()
+	defer func() { _ = tmpFile.Close() }()
 
 	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
 		return fmt.Errorf("failed to download file: %w", err)
@@ -215,7 +225,7 @@ func DownloadLibrary(target string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open zip file: %w", err)
 	}
-	defer zipReader.Close()
+	defer func() { _ = zipReader.Close() }()
 
 	extractedFiles := 0
 
@@ -249,18 +259,22 @@ func DownloadLibrary(target string) error {
 
 		outFile, err := os.Create(outPath)
 		if err != nil {
-			rc.Close()
+			_ = rc.Close()
 			return fmt.Errorf("failed to create file %s: %w", outPath, err)
 		}
 
 		if _, err := io.Copy(outFile, rc); err != nil {
-			outFile.Close()
-			rc.Close()
+			_ = outFile.Close()
+			_ = rc.Close()
 			return fmt.Errorf("failed to extract file: %w", err)
 		}
 
-		outFile.Close()
-		rc.Close()
+		// A failed Close on the written file can mean the data did not reach the disk.
+		if err := outFile.Close(); err != nil {
+			_ = rc.Close()
+			return fmt.Errorf("failed to write file %s: %w", outPath, err)
+		}
+		_ = rc.Close()
 
 		info, _ := os.Stat(outPath)
 		sizeMB := float64(info.Size()) / 1024 / 1024

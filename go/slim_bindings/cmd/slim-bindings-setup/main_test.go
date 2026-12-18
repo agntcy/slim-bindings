@@ -127,11 +127,18 @@ func TestGetTarget(t *testing.T) {
 			expected: "x86_64-pc-windows-gnu",
 		},
 		{
-			name:     "windows arm64 defaults to x86_64",
+			name:     "windows arm64",
 			goos:     "windows",
 			arch:     "arm64",
 			abi:      "",
-			expected: "x86_64-pc-windows-gnu",
+			expected: "aarch64-pc-windows-gnullvm",
+		},
+		{
+			name:     "windows arm64 with abi ignored",
+			goos:     "windows",
+			arch:     "arm64",
+			abi:      "gnu",
+			expected: "aarch64-pc-windows-gnullvm",
 		},
 		// Empty parameters should use runtime defaults
 		{
@@ -217,6 +224,9 @@ func getRuntimeTarget(goos, arch, abi string) string {
 		}
 		return "x86_64-unknown-linux-" + libc
 	case "windows":
+		if arch == "arm64" {
+			return "aarch64-pc-windows-gnullvm"
+		}
 		return "x86_64-pc-windows-gnu"
 	}
 	return arch + "-unknown-" + goos
@@ -251,17 +261,22 @@ func TestTargetToLibraryName(t *testing.T) {
 		{
 			name:     "darwin amd64",
 			target:   "x86_64-apple-darwin",
-			expected: "libslim_bindings_x86_64_apple_darwin.a",
+			expected: "libslim_bindings_x86_64_darwin.a",
 		},
 		{
 			name:     "darwin arm64",
 			target:   "aarch64-apple-darwin",
-			expected: "libslim_bindings_aarch64_apple_darwin.a",
+			expected: "libslim_bindings_aarch64_darwin.a",
 		},
 		{
 			name:     "windows gnu",
 			target:   "x86_64-pc-windows-gnu",
-			expected: "libslim_bindings_x86_64_pc_windows_gnu.a",
+			expected: "libslim_bindings_x86_64_windows_gnu.a",
+		},
+		{
+			name:     "windows arm64 gnullvm",
+			target:   "aarch64-pc-windows-gnullvm",
+			expected: "libslim_bindings_aarch64_windows_gnullvm.a",
 		},
 	}
 
@@ -290,6 +305,7 @@ func TestGetTarget_Consistency(t *testing.T) {
 		{"darwin", "amd64", ""},
 		{"darwin", "arm64", ""},
 		{"windows", "amd64", ""},
+		{"windows", "arm64", ""},
 	}
 
 	for _, tc := range testCases {
