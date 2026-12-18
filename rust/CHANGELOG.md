@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.0](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.6.0...slim-bindings-v3.7.0) - 2026-12-18
+
+### Added
+
+- *(go)* support windows/arm64 in slim-bindings-go ([#182](https://github.com/agntcy/slim-bindings/pull/182))
+
+### Other
+
+- release bindings crate v3.6.0 ([#188](https://github.com/agntcy/slim-bindings/pull/188))
+
 ## [3.6.0](https://github.com/agntcy/slim-bindings/compare/slim-bindings-v3.5.1...slim-bindings-v3.6.0) - 2026-12-17
 
 ### Added
